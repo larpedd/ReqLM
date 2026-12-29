@@ -1,4 +1,4 @@
-# OpenCode-style UI overhaul — design
+	# OpenCode-style UI overhaul — design
 
 Date: 2026-12-29
 
