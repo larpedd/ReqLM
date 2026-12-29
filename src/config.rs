@@ -123,7 +123,7 @@ pub struct ResponsePaths {
     pub usage_path: String,
 }
 
-/// Directory holding the provider YAML files: `~/.local/share/ai-studio` on
+/// Directory holding the provider YAML files: `~/.local/share/reqlm` on
 /// Linux (`$XDG_DATA_HOME` is honoured), the platform equivalent elsewhere.
 pub fn config_dir() -> Result<PathBuf> {
     let base = dirs::data_dir().context("Could not locate the user data directory")?;

@@ -1,6 +1,6 @@
 //! Credentials store for API keys.
 //!
-//! Stores API keys in a JSON file at `~/.local/share/ai-studio/credentials.json`.
+//! Stores API keys in a JSON file at `~/.local/share/reqlm/credentials.json`.
 //! Keys are base64-encoded (not truly encrypted, but obfuscated) to avoid
 //! plain-text storage. For production use, consider integrating with the
 //! system keyring (e.g., via `keyring` crate).

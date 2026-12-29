@@ -1,17 +1,15 @@
-# LLM API Playground
+# ReqLM
 
-TUI-based playground with modular provider API formats for OpenAI, Google Gemini, and Anthropic.
+A terminal REST client for LLM inference, inspired by Postman.
 
-The interface follows the OpenCode terminal layout: a chat transcript with
-per-turn timing and token stats, a right sidebar with Context/Providers/
 Run settings/Tools sections, a prompt composer at the bottom, and a
 `ctrl+p` command palette. Provider YAML files live in
-`~/.local/share/ai-studio/` (seeded with defaults on first run).
+`~/.local/share/reqlm/` (seeded with defaults on first run).
 
 ## Features
 
 - **Transcript chat** - Messages with `role · model · duration · tok/s` metadata, inline tool calls and attachments
-- **Modular provider API formats** - Provider files live in `~/.local/share/ai-studio/` (seeded with defaults on first run)
+- **Modular provider API formats** - Provider files live in `~/.local/share/reqlm/` (seeded with defaults on first run)
 - **Run settings sidebar** - Fixed model section with manual model ID entry, parameters (`←/→`), system instructions, tool switches (structured outputs, function calling, and Google's code execution / grounding / URL context)
 - **Editable endpoints** - Edit the base URL from the command palette; keep it for the session or write it back to the file
 - **Function calling** - Define tools inline (`ctrl+t`), then reply to tool calls with a result (`ctrl+r`) to complete the round-trip
@@ -58,7 +56,7 @@ Run the app and press `Ctrl+K` to open the credentials manager. Add your API key
 - `GOOGLE_API_KEY` for Google Gemini
 - `ANTHROPIC_API_KEY` for Anthropic
 
-Credentials are stored in `~/.local/share/ai-studio/credentials.json` with file
+Credentials are stored in `~/.local/share/reqlm/credentials.json` with file
 permissions set to owner-only (600 on Unix). They take precedence over environment
 variables.
 
@@ -74,7 +72,7 @@ export ANTHROPIC_API_KEY=sk-ant-...
 cargo run
 ```
 
-On first run the bundled provider files are written to `~/.local/share/ai-studio/`
+On first run the bundled provider files are written to `~/.local/share/reqlm/`
 (`$XDG_DATA_HOME` is honoured if set). From then on that directory is the source
 of truth, so the binary can be run from anywhere.
 
@@ -91,7 +89,7 @@ palette (`ctrl+p`):
 
 ## Adding a Custom API
 
-Create `~/.local/share/ai-studio/myapi.yaml`:
+Create `~/.local/share/reqlm/myapi.yaml`:
 
 ```yaml
 name: myapi
@@ -115,7 +113,7 @@ response:
 
 The `providers/` directory in this repo is only the seed source that gets embedded
 in the binary. Editing it does not affect a copy that has already been seeded;
-edit the files under `~/.local/share/ai-studio/` instead.
+edit the files under `~/.local/share/reqlm/` instead.
 
 Custom providers are driven by their config, not by hard-coded handling: the
 `body:` template (with `${model}`, `${messages}`, `${system}`, `${tools}`,

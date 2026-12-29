@@ -1,4 +1,4 @@
-//! AI Studio - A TUI playground for testing LLM APIs.
+//! ReqLM - A terminal REST client for LLM inference, inspired by Postman.
 //!
 //! # Module Structure
 //!
@@ -175,7 +175,7 @@ mod tests {
         fn new(name: &str) -> Self {
             static N: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
-                "ai-studio-test-{}-{}-{}",
+                "reqlm-test-{}-{}-{}",
                 name,
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)

@@ -15,28 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
-name = "ai-studio"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "crossterm",
- "dirs",
- "futures-util",
- "image",
- "mime_guess",
- "ratatui",
- "ratatui-image",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml",
- "tokio",
- "tui-textarea",
- "unicode-width 0.2.0",
-]
-
-[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1775,6 +1753,28 @@ dependencies = [
  "getrandom 0.2.17",
  "libredox",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "reqlm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "crossterm",
+ "dirs",
+ "futures-util",
+ "image",
+ "mime_guess",
+ "ratatui",
+ "ratatui-image",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tui-textarea",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]

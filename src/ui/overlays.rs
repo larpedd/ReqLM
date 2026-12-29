@@ -558,7 +558,7 @@ pub fn draw_add_credential(f: &mut Frame, app: &mut App) -> Rect {
     // Hints
     let hints = vec![
         Line::from(vec![Span::styled(
-            "Credentials are stored in ~/.local/share/ai-studio/credentials.json",
+            "Credentials are stored in ~/.local/share/reqlm/credentials.json",
             Style::default().fg(theme::FAINT),
         )]),
         Line::from(vec![Span::styled(
