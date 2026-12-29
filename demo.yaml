@@ -47,10 +47,6 @@ tools:
         type: string
       altitude_m:
         type: integer
-tools_enabled: true
-google_search: true
-url_context: false
-code_execution: false
 parameters:
   model: gemini-1.5-pro
   temperature: 0.7

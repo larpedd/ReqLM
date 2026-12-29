@@ -1,6 +1,7 @@
 # Google Gemini generateContent API
 name: google
-base_url: https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent
+base_url: https://generativelanguage.googleapis.com/v1beta
+endpoint: /models/${model}:generateContent
 method: POST
 
 headers:
@@ -72,35 +73,6 @@ structured_output:
     generationConfig:
       responseMimeType: application/json
       responseSchema: "${schema}"
-
-parameters:
-  model:
-    type: string
-    default: gemini-1.5-pro
-    options: [gemini-1.5-pro, gemini-1.5-flash, gemini-1.5-flash-8b, gemini-2.0-flash-exp]
-  temperature:
-    type: float
-    default: 1.0
-    min: 0.0
-    max: 2.0
-  max_tokens:
-    type: integer
-    default: 8192
-    min: 1
-    max: 1048576
-    maps_to: maxOutputTokens
-  top_p:
-    type: float
-    default: 0.95
-    min: 0.0
-    max: 1.0
-    maps_to: topP
-  top_k:
-    type: integer
-    default: 40
-    min: 1
-    max: 100
-    maps_to: topK
 
 response:
   content_path: candidates[0].content.parts[0].text

@@ -18,7 +18,7 @@ does not copy the AI Studio web page.
   (`assistant · gpt-4o · 3.2s · 42.1 tok/s`), tool calls and attachments shown
   inline as dim/green rows.
 - Right sidebar (~38 cols): session title, `Context` (token estimate, % used),
-  `Providers` (loaded YAML configs with `Connected`/`No key` status from the
+  `Providers` (loaded provider API formats with `Connected`/`No key` status from the
   env vars their headers reference), `Run settings` (model + parameters,
   system instructions row), `Tools` (structured outputs, function calling with
   per-tool rows, and the Google-only switches: code execution, grounding with
@@ -43,7 +43,7 @@ does not copy the AI Studio web page.
 ## Approaches
 
 1. **Re-skin the existing ratatui app in OpenCode's design language** — keep
-   request logic, configs, dialogs and tests; rewrite the draw layer and the
+   request logic, provider API formats, dialogs and tests; rewrite the draw layer and the
    key model. *Chosen:* the app already does everything needed; only the
    presentation is wrong.
 2. ASCII-box mimicry of the AI Studio web layout — rejected: fakes a web page
@@ -57,7 +57,7 @@ does not copy the AI Studio web page.
   Chat → transcript+composer, Params/Run settings → sidebar rows (←/→ adjust,
   same math as today), Tools → sidebar `Tools` section + add-tool overlay,
   Config → `Get code` (request preview), `Edit base URL` and
-  `View provider YAML` overlays.
+  `View provider API format` overlays.
 - `Tab` cycles focus (sidebar → transcript → composer). `1-9`, `q`, `i`, `s`,
   `d`, `ctrl+a/e/l/t` keep their meanings.
 - `Enter` in the composer sends; `ctrl+j` inserts a newline (today Enter
@@ -67,14 +67,14 @@ does not copy the AI Studio web page.
   to the footer center.
 - Google-only tool switches add real request fields
   (`google_search`/`url_context`/`code_execution` in `tools`) for the google
-  config and show `n/a` for other providers.
+  provider API format and show `n/a` for other providers.
 - Sidebar sections collapse with `Enter` on their header (the `▼` is honest).
 - Token count is an estimate (chars/4) shown live; `% used` is against a
   128K window and labelled as an estimate.
 
 ## What stays
 
-All request building/parsing, provider YAML config and seeding, base URL
+All request building/parsing, provider API format loading and seeding, base URL
 override + `ctrl+s` write-back semantics, playground export/load (new fields
 are `#[serde(default)]`), file dialog, export dialog, and the test suite.
 
@@ -84,7 +84,7 @@ are `#[serde(default)]`), file dialog, export dialog, and the test suite.
 2. App state: `focus`, `overlay`, sidebar row model + selection, palette,
    request timing/usage, `Playground` tool switches, per-message timing/tokens.
 3. Draw layer: transcript, sidebar, composer, footer, overlays (palette,
-   get-code, provider YAML, base URL, system prompt, add tool, schema).
+   get-code, provider API format, base URL, system prompt, add tool, schema).
 4. Key model rework on the overlay/focus split; extract `send_message`.
 5. Google tool switches in `build_request`; usage extraction via a small
    JSON-path helper.
