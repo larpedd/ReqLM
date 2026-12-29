@@ -1,0 +1,60 @@
+name: helium research
+api: google
+base_url: ""
+system_prompt: You are a terse research assistant.
+messages:
+- role: user
+  content: Build a helium balloon lift simulator
+  attachments: []
+  tool_calls: []
+  tool_call_id: null
+- role: assistant
+  content: |
+    A helium balloon lifts when the air it displaces weighs more than the
+    envelope. Lift = (air_density - helium_density) * volume * g, so a 12 m³
+    envelope at sea level lifts about 11.6 kg before envelope weight.
+  attachments: []
+  tool_calls:
+  - id: call_1
+    name: lookup_constants
+    arguments:
+      gas: helium
+      altitude_m: 0
+  tool_call_id: null
+  duration_ms: 3210
+  tokens: 612
+- role: user
+  content: Why did helium airships never replace jets?
+  attachments: []
+  tool_calls: []
+  tool_call_id: null
+- role: assistant
+  content: Speed, weather sensitivity, and ground infrastructure. Airliners
+    cruise at 900 km/h and fly through weather a 100 km/h envelope must avoid;
+    one hangar per airframe ate the economics.
+  attachments: []
+  tool_calls: []
+  tool_call_id: null
+  duration_ms: 5480
+  tokens: 1439
+tools:
+- name: lookup_constants
+  description: Look up physical constants for a gas at altitude
+  parameters:
+    type: object
+    properties:
+      gas:
+        type: string
+      altitude_m:
+        type: integer
+tools_enabled: true
+google_search: true
+url_context: false
+code_execution: false
+parameters:
+  model: gemini-1.5-pro
+  temperature: 0.7
+  max_tokens: 8192
+  top_p: 0.95
+  top_k: 40
+structured_output: null

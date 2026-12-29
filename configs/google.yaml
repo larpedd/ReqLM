@@ -1,0 +1,109 @@
+# Google Gemini generateContent API
+name: google
+base_url: https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent
+method: POST
+
+headers:
+  Content-Type: application/json
+  x-goog-api-key: "${GOOGLE_API_KEY}"
+
+body:
+  contents: "${messages}"
+  systemInstruction: "${system_instruction}"
+  tools: "${tools}"
+  toolConfig: "${tool_config}"
+  generationConfig: "${generation_config}"
+
+message_format:
+  role_field: role
+  content_field: parts
+  roles:
+    system: null  # Google uses separate systemInstruction
+    user: user
+    assistant: model
+    tool: function
+
+attachments:
+  method: inline_base64
+  content_structure:
+    type: array  # parts is always array
+    text_item:
+      text: "${text}"
+    image_item:
+      inlineData:
+        mimeType: "${mime_type}"
+        data: "${base64_data}"
+    video_item:
+      inlineData:
+        mimeType: "${mime_type}"
+        data: "${base64_data}"
+    audio_item:
+      inlineData:
+        mimeType: "${mime_type}"
+        data: "${base64_data}"
+    document_item:
+      inlineData:
+        mimeType: "${mime_type}"
+        data: "${base64_data}"
+
+tools_format:
+  wrapper_field: tools
+  tool_structure:
+    functionDeclarations:
+      - name: "${name}"
+        description: "${description}"
+        parameters: "${parameters}"
+  tool_choice_options:
+    auto:
+      functionCallingConfig:
+        mode: AUTO
+    none:
+      functionCallingConfig:
+        mode: NONE
+    required:
+      functionCallingConfig:
+        mode: ANY
+
+structured_output:
+  json_mode:
+    generationConfig:
+      responseMimeType: application/json
+  json_schema:
+    generationConfig:
+      responseMimeType: application/json
+      responseSchema: "${schema}"
+
+parameters:
+  model:
+    type: string
+    default: gemini-1.5-pro
+    options: [gemini-1.5-pro, gemini-1.5-flash, gemini-1.5-flash-8b, gemini-2.0-flash-exp]
+  temperature:
+    type: float
+    default: 1.0
+    min: 0.0
+    max: 2.0
+  max_tokens:
+    type: integer
+    default: 8192
+    min: 1
+    max: 1048576
+    maps_to: maxOutputTokens
+  top_p:
+    type: float
+    default: 0.95
+    min: 0.0
+    max: 1.0
+    maps_to: topP
+  top_k:
+    type: integer
+    default: 40
+    min: 1
+    max: 100
+    maps_to: topK
+
+response:
+  content_path: candidates[0].content.parts[0].text
+  tool_calls_path: candidates[0].content.parts[*].functionCall
+  finish_reason_path: candidates[0].finishReason
+  usage_path: usageMetadata

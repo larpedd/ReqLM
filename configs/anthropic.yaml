@@ -1,0 +1,112 @@
+# Anthropic Messages API
+name: anthropic
+base_url: https://api.anthropic.com/v1/messages
+method: POST
+
+headers:
+  Content-Type: application/json
+  x-api-key: "${ANTHROPIC_API_KEY}"
+  anthropic-version: "2023-06-01"
+
+body:
+  model: "${model}"
+  messages: "${messages}"
+  system: "${system}"
+  max_tokens: "${max_tokens}"
+  temperature: "${temperature}"
+  tools: "${tools}"
+  tool_choice: "${tool_choice}"
+
+message_format:
+  role_field: role
+  content_field: content
+  roles:
+    system: null  # Anthropic uses top-level system field
+    user: user
+    assistant: assistant
+    tool: user  # tool results go in user message with tool_result type
+
+attachments:
+  method: inline_base64
+  content_structure:
+    type: array
+    text_item:
+      type: text
+      text: "${text}"
+    image_item:
+      type: image
+      source:
+        type: base64
+        media_type: "${mime_type}"
+        data: "${base64_data}"
+    document_item:
+      type: document
+      source:
+        type: base64
+        media_type: "${mime_type}"
+        data: "${base64_data}"
+    # Anthropic doesn't support video/audio directly
+    video_item: null
+    audio_item: null
+
+tools_format:
+  wrapper_field: tools
+  tool_structure:
+    name: "${name}"
+    description: "${description}"
+    input_schema: "${parameters}"
+  tool_choice_options:
+    auto:
+      type: auto
+    none:
+      type: none  # Note: Anthropic doesn't have explicit none, omit tools instead
+    required:
+      type: any
+    specific:
+      type: tool
+      name: "${name}"
+
+structured_output:
+  # Anthropic doesn't have native JSON mode, use tool forcing
+  json_mode: null
+  json_schema:
+    # Force a tool that returns structured output
+    tools:
+      - name: structured_output
+        description: "Return structured data matching the schema"
+        input_schema: "${schema}"
+    tool_choice:
+      type: tool
+      name: structured_output
+
+parameters:
+  model:
+    type: string
+    default: claude-sonnet-4-20250514
+    options: [claude-sonnet-4-20250514, claude-3-5-sonnet-20241022, claude-3-5-haiku-20241022, claude-3-opus-20240229]
+  temperature:
+    type: float
+    default: 1.0
+    min: 0.0
+    max: 1.0
+  max_tokens:
+    type: integer
+    default: 4096
+    min: 1
+    max: 8192
+  top_p:
+    type: float
+    default: 0.999
+    min: 0.0
+    max: 1.0
+  top_k:
+    type: integer
+    default: 250
+    min: 1
+    max: 500
+
+response:
+  content_path: content[0].text
+  tool_calls_path: content[*].type=tool_use
+  finish_reason_path: stop_reason
+  usage_path: usage

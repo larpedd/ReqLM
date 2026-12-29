@@ -1,0 +1,117 @@
+# OpenAI Chat Completion API
+name: openai
+base_url: https://api.openai.com/v1/chat/completions
+method: POST
+
+headers:
+  Content-Type: application/json
+  Authorization: "Bearer ${OPENAI_API_KEY}"
+
+# Request body template - uses Handlebars-style placeholders
+body:
+  model: "${model}"
+  messages: "${messages}"
+  temperature: "${temperature}"
+  max_tokens: "${max_tokens}"
+  tools: "${tools}"
+  tool_choice: "${tool_choice}"
+  response_format: "${response_format}"
+
+# How to build messages array
+message_format:
+  role_field: role
+  content_field: content
+  roles:
+    system: system
+    user: user
+    assistant: assistant
+    tool: tool
+
+# File attachment handling
+attachments:
+  method: inline_base64  # inline_base64 | url | multipart
+  content_structure:
+    type: array  # content becomes array when attachments present
+    text_item:
+      type: text
+      text: "${text}"
+    image_item:
+      type: image_url
+      image_url:
+        url: "data:${mime_type};base64,${base64_data}"
+    # OpenAI doesn't support video/audio in chat, but we define for completeness
+    audio_item: null
+    video_item: null
+    document_item:
+      type: text
+      text: "[Document: ${filename}]\n${extracted_text}"
+
+# Function/tool calling
+tools_format:
+  wrapper_field: tools
+  tool_structure:
+    type: function
+    function:
+      name: "${name}"
+      description: "${description}"
+      parameters: "${parameters}"
+  tool_choice_options:
+    auto: auto
+    none: none
+    required: required
+    specific:
+      type: function
+      function:
+        name: "${name}"
+
+# Structured output / JSON mode
+structured_output:
+  json_mode:
+    response_format:
+      type: json_object
+  json_schema:
+    response_format:
+      type: json_schema
+      json_schema:
+        name: "${schema_name}"
+        strict: true
+        schema: "${schema}"
+
+# Model parameters with defaults
+parameters:
+  model:
+    type: string
+    default: gpt-4o
+    options: [gpt-4o, gpt-4o-mini, gpt-4-turbo, gpt-3.5-turbo]
+  temperature:
+    type: float
+    default: 1.0
+    min: 0.0
+    max: 2.0
+  max_tokens:
+    type: integer
+    default: 4096
+    min: 1
+    max: 128000
+  top_p:
+    type: float
+    default: 1.0
+    min: 0.0
+    max: 1.0
+  frequency_penalty:
+    type: float
+    default: 0.0
+    min: -2.0
+    max: 2.0
+  presence_penalty:
+    type: float
+    default: 0.0
+    min: -2.0
+    max: 2.0
+
+# Response parsing
+response:
+  content_path: choices[0].message.content
+  tool_calls_path: choices[0].message.tool_calls
+  finish_reason_path: choices[0].finish_reason
+  usage_path: usage
