@@ -1,0 +1,91 @@
+# Copy this custom JSON chat API template and replace its example values.
+# ${...} placeholders are filled by ReqLM.
+
+name: boilerplate
+base_url: https://api.example.com/v1
+endpoint: /chat
+method: POST
+
+headers:
+  Content-Type: application/json
+  # Add API_KEY through the credentials manager or your environment.
+  Authorization: "Bearer ${API_KEY}"
+
+# Controls shown in the run settings sidebar. String, float, and integer
+# parameters are supported. The model ID can also be edited in the UI.
+parameters:
+  model:
+    type: string
+    default: your-model-id
+  temperature:
+    type: float
+    default: 0.7
+    min: 0.0
+    max: 2.0
+  max_tokens:
+    type: integer
+    default: 1024
+    min: 1
+    max: 8192
+
+# Request JSON body. Fields whose placeholders resolve to null are omitted.
+body:
+  model: "${model}"
+  messages: "${messages}"
+  system: "${system}"
+  temperature: "${temperature}"
+  max_tokens: "${max_tokens}"
+  tools: "${tools}"
+  response_format: "${response_format}"
+
+# Field names and role values used to construct each message.
+message_format:
+  role_field: role
+  content_field: content
+  roles:
+    system: system
+    user: user
+    assistant: assistant
+    tool: tool
+
+# Content parts used when a message has attachments. Unsupported attachment
+# kinds can be null; ReqLM then sends a plain text attachment note instead.
+attachments:
+  method: inline_base64
+  content_structure:
+    type: array
+    text_item:
+      type: text
+      text: "${text}"
+    image_item:
+      type: image_url
+      image_url:
+        url: "data:${mime_type};base64,${base64_data}"
+    audio_item: null
+    video_item: null
+    document_item: null
+
+# One entry is built from tool_structure for each tool and inserted into
+# ${tools}. Adjust this object to match the API's tool definition shape.
+tools_format:
+  wrapper_field: tools
+  tool_structure:
+    type: function
+    function:
+      name: "${name}"
+      description: "${description}"
+      parameters: "${parameters}"
+  tool_choice_options: {}
+
+# Optional structured-output templates used by ${response_format}. Leave both
+# null if the API does not support JSON mode or JSON schemas.
+structured_output:
+  json_mode: null
+  json_schema: null
+
+# JSON paths used to read the response. Empty paths disable optional parsing.
+response:
+  content_path: choices[0].message.content
+  tool_calls_path: choices[0].message.tool_calls
+  finish_reason_path: choices[0].finish_reason
+  usage_path: usage.total_tokens
