@@ -1,5 +1,3 @@
-//! Footer bar rendering.
-
 use crate::app::App;
 use crate::theme;
 use ratatui::{
@@ -11,7 +9,6 @@ use ratatui::{
 };
 
 pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
-    // Left side: model-name · prompt title
     let model = app
         .playground
         .parameters
@@ -33,16 +30,16 @@ pub fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
 
     let left_text = format!("{} · {}", model_display, prompt_name);
 
-    // Right side: ctrl+p commands or status
     let right_text = if app.status.is_empty() {
         "ctrl+p commands".to_string()
     } else {
         app.status.clone()
     };
+    let right_w = right_text.chars().count() as u16;
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints([Constraint::Min(0), Constraint::Length(right_w + 1)])
         .split(area);
 
     let text_style = Style::default().fg(theme::MUTED);

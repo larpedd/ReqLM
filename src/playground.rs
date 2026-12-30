@@ -1,4 +1,4 @@
-//! Playground state: messages, tools, and session data.
+//! Serializable session state for messages, tools, and parameters.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,9 +15,8 @@ fn default_tools_enabled() -> bool {
 pub struct Playground {
     pub name: String,
     pub api: String,
-    /// Base URL override for `api`; empty means the config file default.
-    /// Filled in on export and applied as the override on load, so saved
-    /// sessions keep talking to the same API server.
+    /// Per-provider base URL override; empty uses the config default.
+    /// Export and load preserve the API server used by the session.
     #[serde(default)]
     pub base_url: String,
     pub system_prompt: String,
@@ -35,6 +34,11 @@ pub struct Playground {
 pub struct Message {
     pub role: String,
     pub content: String,
+    /// Model ID that produced an assistant message. Optional so older saves
+    /// (and user turns) serialize without it; captured from the request that
+    /// generated the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
@@ -54,9 +58,8 @@ pub struct Message {
     /// Unix timestamp when the message was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<u64>,
-    /// The provider's reported finish reason (e.g. `stop`, `length`,
-    /// `end_turn`). Surfaced so a truncated/aborted turn is visible. `None`
-    /// on user turns and on older saves.
+    /// Provider finish reason, surfaced for truncated or aborted turns.
+    /// `None` on user turns and older saves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
 }

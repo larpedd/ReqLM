@@ -1,15 +1,5 @@
-//! ReqLM - A terminal REST client for LLM inference, inspired by Postman.
-//!
-//! # Module Structure
-//!
-//! - `config` - API provider configuration types and loading
-//! - `playground` - Session state (messages, tools, parameters)
-//! - `request` - HTTP request building and response parsing
-//! - `state` - Application state enums (focus, overlays, commands)
-//! - `theme` - Color palette
-//! - `app` - Main application struct and logic
-//! - `input` - Keyboard and mouse input handling
-//! - `ui` - All rendering code (further split into submodules)
+//! ReqLM is a terminal playground for trying LLM APIs, inspired by Postman.
+//! Modules separate configuration, session state, HTTP/streaming, input, and rendering.
 
 mod app;
 mod config;
@@ -27,11 +17,14 @@ use anyhow::{Context, Result};
 use app::App;
 use config::load_configs;
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use input::{handle_key, handle_mouse};
+use input::{handle_key, handle_mouse, paste_into_focused};
 use playground::Message;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use request::RequestOutcome;
@@ -44,7 +37,7 @@ async fn main() -> Result<()> {
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -80,6 +73,7 @@ async fn main() -> Result<()> {
                         app.playground.messages.push(Message {
                             role: "assistant".into(),
                             content,
+                            model: app.request_model.take(),
                             attachments: Vec::new(),
                             tool_calls,
                             tool_call_id: None,
@@ -99,11 +93,13 @@ async fn main() -> Result<()> {
                             status,
                             serde_json::to_string_pretty(&json).unwrap_or_default()
                         ));
+                        app.message_scroll = u16::MAX;
                         app.status = format!("Error: {}", status);
                     }
                 }
                 RequestOutcome::Failed { message } => {
                     app.error_text = Some(message.clone());
+                    app.message_scroll = u16::MAX;
                     app.status = message;
                 }
             }
@@ -145,6 +141,9 @@ async fn main() -> Result<()> {
                         break;
                     }
                 }
+                Event::Paste(text) => {
+                    paste_into_focused(&mut app, &text);
+                }
                 _ => {}
             }
         }
@@ -154,7 +153,8 @@ async fn main() -> Result<()> {
     execute!(
         terminal.backend_mut(),
         LeaveAlternateScreen,
-        DisableMouseCapture
+        DisableMouseCapture,
+        DisableBracketedPaste
     )?;
     Ok(())
 }
@@ -369,8 +369,9 @@ mod tests {
     fn writing_to_a_seeded_file_keeps_it_loadable() {
         let dir = TempDir::new("seeded-write");
         let (configs, _) = load_configs_from(&dir).unwrap();
+        let google_idx = configs.iter().position(|c| c.name == "google").unwrap();
         let mut app = App::new(configs);
-        app.switch_api(1); // google
+        app.switch_api(google_idx);
         assert_eq!(app.current_config().name, "google");
 
         let new_url = "https://proxy.local/v1beta";

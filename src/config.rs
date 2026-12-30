@@ -1,4 +1,4 @@
-//! API provider configuration types and loading.
+//! Provider YAML configuration, discovery, and connection status.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -7,12 +7,16 @@ use std::{collections::HashMap, fs, path::PathBuf};
 
 /// Provider files bundled into the binary and written to `config_dir()` when
 /// nothing is there yet. The copies on disk are the user's to edit.
-pub const DEFAULT_CONFIGS: [(&str, &str); 3] = [
+pub const DEFAULT_CONFIGS: [(&str, &str); 4] = [
     ("openai.yaml", include_str!("../providers/openai.yaml")),
     ("google.yaml", include_str!("../providers/google.yaml")),
     (
         "anthropic.yaml",
         include_str!("../providers/anthropic.yaml"),
+    ),
+    (
+        "boilerplate.yaml",
+        include_str!("../providers/boilerplate.yaml"),
     ),
 ];
 
@@ -54,9 +58,8 @@ impl ApiConfig {
         }
     }
 
-    /// Parameter names in a stable order. `parameters` is a `HashMap`, so its
-    /// iteration order is arbitrary; the Params list, its detail panel and the
-    /// ←/→ adjust handler must all index into this same sequence.
+    /// Stable parameter order shared by the sidebar and adjustment handlers.
+    /// This avoids relying on `HashMap` iteration order.
     pub fn param_keys(&self) -> Vec<&str> {
         let mut keys: Vec<&str> = self.parameters.keys().map(String::as_str).collect();
         keys.sort();
@@ -141,9 +144,8 @@ pub fn load_configs() -> Result<(Vec<ApiConfig>, Option<PathBuf>)> {
     load_configs_from(&config_dir()?)
 }
 
-/// Loads every `*.yaml` in `dir`, sorted by file name so the `1`-`9`
-/// shortcuts map to providers consistently. Returns the configs and, when
-/// the directory was empty, the path the defaults were seeded to.
+/// Load YAML configs in filename order so the `1`-`9` shortcuts stay stable.
+/// Return the directory when defaults were seeded into an empty directory.
 pub fn load_configs_from(dir: &std::path::Path) -> Result<(Vec<ApiConfig>, Option<PathBuf>)> {
     fs::create_dir_all(dir).with_context(|| format!("Creating {}", dir.display()))?;
 
@@ -186,9 +188,8 @@ pub fn load_configs_from(dir: &std::path::Path) -> Result<(Vec<ApiConfig>, Optio
     Ok((configs, seeded))
 }
 
-/// `Connected` when every `${ENV}` var the provider's headers reference is
-/// set; `No key` when one is missing; `No auth` when nothing is referenced.
-/// Note: Use `credentials::provider_status_with_creds` for credential-aware status.
+/// Report `Connected`, `No key`, or `No auth` from environment-backed header variables.
+/// Use `credentials::provider_status_with_creds` for credential-aware status.
 #[allow(dead_code)]
 pub fn provider_status(cfg: &ApiConfig) -> &'static str {
     let mut referenced = false;

@@ -2,7 +2,7 @@
 name = "reqlm"
 version = "0.1.0"
 edition = "2021"
-description = "A terminal REST client for LLM inference, inspired by Postman."
+description = "A terminal playground for trying LLM APIs, inspired by Postman."
 
 [dependencies]
 ratatui = "0.29"

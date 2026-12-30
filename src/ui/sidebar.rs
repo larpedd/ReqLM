@@ -65,8 +65,7 @@ fn toggle_row(kind: ToolToggle, label: &str, on: bool, available: bool) -> Sideb
     }
 }
 
-/// Current value for a parameter row, with its numeric range folded in so
-/// ←/→ bounds are visible the way the old Params panel showed them.
+/// Include numeric bounds in parameter values so ←/→ adjustments have visible limits.
 fn short_value(v: &Value, def: &ParamDef) -> String {
     let current = match v.as_str() {
         Some(s) => s.to_string(),
@@ -125,7 +124,6 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
         value_style: Style::default(),
     });
 
-    // Parameters section (index 0)
     rows.push(header_row(0, "parameters", app.sections_open[0]));
     if app.sections_open[0] {
         for key in cfg.param_keys().into_iter().filter(|key| *key != "model") {
@@ -133,7 +131,7 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
             let current = app.playground.parameters.get(key).unwrap_or(&def.default);
             rows.push(SidebarRow {
                 kind: RowKind::Param(key.to_string()),
-                label: key.to_string(),
+                label: format!("  {}", key),
                 value: short_value(current, def),
                 label_style: Style::default().fg(theme::TEXT),
                 value_style: Style::default().fg(theme::TEXT),
@@ -141,7 +139,6 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
         }
     }
 
-    // Providers section (index 2 - collapsed by default in new structure)
     rows.push(header_row(2, "providers", app.sections_open[2]));
     if app.sections_open[2] {
         for (i, cfg) in app.configs.iter().enumerate() {
@@ -158,7 +155,7 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
             };
             rows.push(SidebarRow {
                 kind: RowKind::Provider(i),
-                label: format!("• {}", cfg.name),
+                label: format!("  {}", cfg.name),
                 value: status.to_string(),
                 label_style: Style::default().fg(label_color),
                 value_style: Style::default().fg(color),
@@ -166,7 +163,6 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
         }
     }
 
-    // Tools section (index 3)
     rows.push(header_row(3, "tools", app.sections_open[3]));
     if app.sections_open[3] {
         rows.push(toggle_row(
@@ -185,7 +181,7 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
             for (i, t) in app.playground.tools.iter().enumerate() {
                 rows.push(SidebarRow {
                     kind: RowKind::Tool(i),
-                    label: format!("  ─ {}", t.name),
+                    label: format!("  {}", t.name),
                     value: String::new(),
                     label_style: Style::default().fg(theme::MUTED),
                     value_style: Style::default(),
@@ -193,7 +189,7 @@ pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
             }
             rows.push(SidebarRow {
                 kind: RowKind::AddTool,
-                label: " + Add tool".into(),
+                label: "  Add tool".into(),
                 value: String::new(),
                 label_style: Style::default().fg(theme::MUTED),
                 value_style: Style::default(),
@@ -224,15 +220,20 @@ fn sidebar_line(row: &SidebarRow, selected: bool, width: usize) -> Line<'static>
         Span::raw(" ".repeat(pad)),
         Span::styled(row.value.clone(), row.value_style),
     ]);
+    // Selected row keeps a background tint plus a bold label weight so the
+    // current row reads even on terminals that drop the tint.
     if selected {
-        line.style(Style::default().bg(theme::SELECT))
+        line.style(
+            Style::default()
+                .bg(theme::SELECT)
+                .add_modifier(Modifier::BOLD),
+        )
     } else {
         line
     }
 }
 
 pub fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
-    // Left border
     f.render_widget(
         Block::default()
             .borders(Borders::LEFT)
@@ -245,21 +246,18 @@ pub fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         vertical: 1,
     });
 
-    // Split: title area (3 lines for POST badge + URL) + content
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(4), Constraint::Min(1)])
         .split(inner);
 
-    // Draw header: "run settings" title + POST badge + URL
     draw_sidebar_header(f, app, chunks[0]);
 
-    // Draw scrollable content
     draw_sidebar_content(f, app, chunks[1]);
 }
 
 fn draw_sidebar_header(f: &mut Frame, app: &App, area: Rect) {
-    // Add horizontal padding to match content
+    // Match the content's horizontal padding.
     let padded = Rect {
         x: area.x + 1,
         y: area.y,
@@ -267,7 +265,6 @@ fn draw_sidebar_header(f: &mut Frame, app: &App, area: Rect) {
         height: area.height,
     };
 
-    // Title
     let title = Paragraph::new(Line::from(Span::styled(
         "run settings",
         Style::default()
@@ -284,7 +281,6 @@ fn draw_sidebar_header(f: &mut Frame, app: &App, area: Rect) {
         },
     );
 
-    // POST badge + truncated URL
     let url = app.active_url();
     let url_display = if url.chars().count() > (padded.width as usize).saturating_sub(6) {
         format!(
@@ -321,7 +317,6 @@ fn draw_sidebar_header(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_sidebar_content(f: &mut Frame, app: &mut App, area: Rect) {
-    // Add horizontal padding
     let padded = Rect {
         x: area.x + 1,
         y: area.y,
@@ -350,7 +345,6 @@ fn draw_sidebar_content(f: &mut Frame, app: &mut App, area: Rect) {
 
     let rows = sidebar_rows(app);
 
-    // Clamp selection
     if app
         .sidebar_state
         .selected()
@@ -360,7 +354,7 @@ fn draw_sidebar_content(f: &mut Frame, app: &mut App, area: Rect) {
         app.sidebar_state.select(Some(rows.len().saturating_sub(1)));
     }
 
-    // Keep cursor visible
+    // Keep the selected row visible as the list scrolls.
     let height = rows_area.height as usize;
     let sel_line = app.sidebar_state.selected().unwrap_or(0);
     if sel_line < app.sidebar_scroll {

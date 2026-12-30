@@ -1,5 +1,3 @@
-//! UI rendering module.
-
 mod composer;
 pub mod footer;
 mod layout;

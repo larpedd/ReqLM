@@ -25,7 +25,7 @@ message_format:
     system: null  # Anthropic uses top-level system field
     user: user
     assistant: assistant
-    tool: user  # tool results go in user message with tool_result type
+    tool: user  # Tool results use a user message with the tool_result type.
 
 attachments:
   method: inline_base64
@@ -46,7 +46,7 @@ attachments:
         type: base64
         media_type: "${mime_type}"
         data: "${base64_data}"
-    # Anthropic doesn't support video/audio directly
+    # Unsupported video and audio items fall back to plain text notes.
     video_item: null
     audio_item: null
 
@@ -60,7 +60,7 @@ tools_format:
     auto:
       type: auto
     none:
-      type: none  # Note: Anthropic doesn't have explicit none, omit tools instead
+      type: none  # Anthropic has no explicit none; omit tools instead.
     required:
       type: any
     specific:
@@ -68,10 +68,9 @@ tools_format:
       name: "${name}"
 
 structured_output:
-  # Anthropic doesn't have native JSON mode, use tool forcing
+  # Anthropic lacks native JSON mode, so structured output uses tool forcing.
   json_mode: null
   json_schema:
-    # Force a tool that returns structured output
     tools:
       - name: structured_output
         description: "Return structured data matching the schema"

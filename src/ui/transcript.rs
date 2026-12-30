@@ -1,4 +1,4 @@
-//! Transcript (chat history) rendering with bordered message boxes.
+//! Chat transcript with bordered messages and image thumbnails.
 
 use crate::app::App;
 use crate::graphics::{self, is_image_mime, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH};
@@ -19,9 +19,7 @@ use unicode_width::UnicodeWidthChar;
 /// Spinner frames shown in the status bar while a request is in flight.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// Info about an image attachment to render.
 struct ImageAttachment {
-    /// Reference to the attachment data.
     filename: String,
     mime_type: String,
     data: String,
@@ -48,7 +46,6 @@ pub fn compact_json(v: &Value) -> String {
 
 /// Format a unix timestamp as HH:MM.
 fn fmt_timestamp(ts: u64) -> String {
-    // Simple time formatting without external crates
     let secs_in_day = ts % 86400;
     let hours = (secs_in_day / 3600) % 24;
     let mins = (secs_in_day % 3600) / 60;
@@ -84,14 +81,10 @@ pub fn wrapped_line_count(text: &str, width: u16) -> usize {
         .sum()
 }
 
-/// Compute the height needed for a single message box.
-fn message_box_height(msg: &crate::playground::Message, inner_width: u16) -> u16 {
-    // Header line (role + controls)
+fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: bool) -> u16 {
     let mut height = 1u16;
-    // Content lines
     let content_lines = wrapped_line_count(&msg.content, inner_width.saturating_sub(2));
     height += content_lines as u16;
-    // Attachments (images take THUMBNAIL_HEIGHT, others take 1)
     for att in &msg.attachments {
         if is_image_mime(&att.mime_type) {
             height += THUMBNAIL_HEIGHT + 1; // +1 for filename line
@@ -99,15 +92,24 @@ fn message_box_height(msg: &crate::playground::Message, inner_width: u16) -> u16
             height += 1;
         }
     }
-    // Tool calls
     height += msg.tool_calls.len() as u16;
-    // Add vertical padding (top + bottom margin in content_area)
+    if hint {
+        height += 1;
+    }
+    // Top and bottom content margins.
     height += 2;
-    // Minimum of 3 for the box
     height.max(3)
 }
 
-/// Draw the transcript area with bordered message boxes.
+/// Message box height for callers outside the renderer (selection scrolling).
+pub fn message_box_height_pub(
+    msg: &crate::playground::Message,
+    content_width: u16,
+    hint: bool,
+) -> u16 {
+    message_box_height(msg, content_width, hint)
+}
+
 pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
     let inner = area.inner(Margin {
         horizontal: 1,
@@ -115,33 +117,44 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
     });
 
     if app.playground.messages.is_empty() && app.pending.is_none() && app.error_text.is_none() {
-        // Empty state
-        let empty = Paragraph::new(Span::styled(
-            "No messages yet. Type a prompt to get started.",
-            Style::default().fg(theme::FAINT),
-        ))
-        .alignment(Alignment::Center);
+        // Explain why the transcript is empty and what fills it.
+        let lines = vec![
+            Line::from(Span::styled(
+                "No messages yet",
+                Style::default().fg(theme::MUTED),
+            )),
+            Line::from(Span::styled(
+                format!(
+                    "Type a prompt below and press Enter to send it to {}",
+                    app.current_config().name
+                ),
+                Style::default().fg(theme::FAINT),
+            )),
+        ];
+        let empty = Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true });
+        let height = 2.min(inner.height);
         let centered = Rect {
             x: inner.x,
-            y: inner.y + inner.height / 2,
+            y: inner.y + inner.height.saturating_sub(height) / 2,
             width: inner.width,
-            height: 1,
+            height,
         };
         f.render_widget(empty, centered);
         return;
     }
 
-    // Calculate total height needed
     let mut total_height = 0u16;
     let box_width = inner.width;
-    let content_width = box_width.saturating_sub(2); // padding only
+    let content_width = box_width.saturating_sub(2); // Horizontal padding; no borders.
 
-    for msg in &app.playground.messages {
-        total_height += message_box_height(msg, content_width); // no borders
+    for (idx, msg) in app.playground.messages.iter().enumerate() {
+        let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
+        total_height += message_box_height(msg, content_width, hint);
         total_height += 1; // spacing between messages
     }
 
-    // Add space for error and pending indicator
     if app.error_text.is_some() {
         total_height += 5;
     }
@@ -149,30 +162,34 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
         total_height += 2;
     }
 
-    // Clamp scroll
     let max_scroll = total_height.saturating_sub(inner.height);
-    app.message_scroll = app.message_scroll.min(max_scroll);
-
-    // Auto-scroll to bottom when at max
-    if app.message_scroll == u16::MAX {
-        app.message_scroll = max_scroll;
-    }
+    // `u16::MAX` is the follow-latest sentinel: it stays armed during
+    // streaming so new tokens keep the view pinned to the bottom, until the
+    // user scrolls away. Rendering resolves it to a concrete offset.
+    let scroll = if app.message_scroll == u16::MAX {
+        max_scroll
+    } else {
+        app.message_scroll.min(max_scroll)
+    };
+    app.layout.transcript_max_scroll = max_scroll;
+    app.layout.transcript_scroll = scroll;
+    let scroll = scroll as i32;
 
     let mut y_offset = 0i32;
-    let scroll = app.message_scroll as i32;
     let mut images: Vec<(ImageAttachment, Rect)> = Vec::new();
+    let mut controls: Vec<(Rect, usize, u8)> = Vec::new();
+    let mut boxes: Vec<(Rect, usize)> = Vec::new();
 
     let focused_transcript = app.focus == Focus::Transcript;
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
-        let box_height = message_box_height(msg, content_width);
+        let hint = focused_transcript && app.selected_message == Some(idx);
+        let box_height = message_box_height(msg, content_width, hint);
 
-        // Check if this box is visible
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
 
         if box_bottom > 0 && box_top < inner.height as i32 {
-            // This message is at least partially visible
             let visible_top = box_top.max(0) as u16;
             let visible_bottom = (box_bottom as u16).min(inner.height);
 
@@ -184,13 +201,24 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
             };
 
             let is_selected = focused_transcript && app.selected_message == Some(idx);
-            draw_message_box(f, app, msg, idx, msg_area, is_selected, &mut images);
+            boxes.push((msg_area, idx));
+            draw_message_box(
+                f,
+                app,
+                msg,
+                idx,
+                msg_area,
+                is_selected,
+                &mut images,
+                &mut controls,
+            );
         }
 
         y_offset += box_height as i32 + 1; // +1 for spacing
     }
+    app.layout.message_controls = controls;
+    app.layout.message_boxes = boxes;
 
-    // Draw error if present
     if let Some(err) = &app.error_text {
         let err_top = y_offset - scroll;
         if err_top < inner.height as i32 && err_top + 4 > 0 {
@@ -205,7 +233,6 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
         y_offset += 5;
     }
 
-    // Draw pending indicator
     if app.pending.is_some() {
         let pending_top = y_offset - scroll;
         if pending_top < inner.height as i32 && pending_top >= 0 {
@@ -228,11 +255,9 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // Render image thumbnails
     render_image_thumbnails(f, app, &images);
 }
 
-/// Draw a single message box with header, content, and controls.
 fn draw_message_box(
     f: &mut Frame,
     app: &App,
@@ -241,10 +266,12 @@ fn draw_message_box(
     area: Rect,
     selected: bool,
     images: &mut Vec<(ImageAttachment, Rect)>,
+    controls: &mut Vec<(Rect, usize, u8)>,
 ) {
     let is_user = msg.role == "user";
     let role_color = if is_user { theme::CYAN } else { theme::BLUE };
     let role_label = if is_user { "user" } else { "assistant" };
+    let meta_style = Style::default().fg(theme::FAINT);
 
     let bg_color = if selected {
         theme::PANEL_SELECTED
@@ -257,7 +284,6 @@ fn draw_message_box(
 
     f.render_widget(block, area);
 
-    // Inner content area
     let content_area = area.inner(Margin {
         horizontal: 2,
         vertical: 1,
@@ -267,34 +293,33 @@ fn draw_message_box(
         return;
     }
 
-    // Build header line: role label + optional timestamp + reorder controls
     let mut header_spans: Vec<Span> = vec![Span::styled(
         role_label.to_string(),
         Style::default().fg(role_color).add_modifier(Modifier::BOLD),
     )];
 
-    // Add timestamp if available
-    if let Some(ts) = msg.timestamp {
-        header_spans.push(Span::styled(" · ", Style::default().fg(theme::FAINT)));
-        header_spans.push(Span::styled(
-            fmt_timestamp(ts),
-            Style::default().fg(theme::FAINT),
-        ));
+    if let Some(model) = &msg.model {
+        header_spans.push(Span::styled(" · ", meta_style));
+        header_spans.push(Span::styled(model.clone(), meta_style));
     }
 
-    // Add stats for assistant messages
+    if let Some(ts) = msg.timestamp {
+        header_spans.push(Span::styled(" · ", meta_style));
+        header_spans.push(Span::styled(fmt_timestamp(ts), meta_style));
+    }
+
     if !is_user {
         if let Some(ms) = msg.duration_ms {
             header_spans.push(Span::styled(
                 format!(" · {}", fmt_duration(ms)),
-                Style::default().fg(theme::FAINT),
+                meta_style,
             ));
             if let Some(tokens) = msg.tokens {
                 let secs = ms as f64 / 1000.0;
                 if secs > 0.0 {
                     header_spans.push(Span::styled(
                         format!(" · {:.1} tok/s", tokens as f64 / secs),
-                        Style::default().fg(theme::FAINT),
+                        meta_style,
                     ));
                 }
             }
@@ -308,27 +333,47 @@ fn draw_message_box(
             ) {
                 header_spans.push(Span::styled(
                     format!(" · finish: {}", fr),
-                    Style::default().fg(theme::FAINT),
+                    meta_style,
                 ));
             }
         }
     }
 
-    // Calculate space for controls on the right
     let controls_width = 6; // "▲ ▼ ×"
     let header_text_width = header_spans
         .iter()
         .map(|s| s.content.chars().count())
         .sum::<usize>();
+
     let padding = content_area
         .width
         .saturating_sub(header_text_width as u16 + controls_width) as usize;
 
     header_spans.push(Span::raw(" ".repeat(padding)));
 
-    // Add reorder controls (shown when focused on transcript)
     let can_move_up = idx > 0;
     let can_move_down = idx + 1 < app.playground.messages.len();
+
+    // Column of "▲": fixed to the right edge so the glyphs never slide.
+    // Controls are rendered in the last `controls_width` columns.
+    let controls_start = content_area
+        .width
+        .saturating_sub(controls_width as u16);
+    for (offset, action) in [(0u16, 1u8), (2, 2), (4, 3)] {
+        let col = controls_start + offset;
+        if col < content_area.width {
+            controls.push((
+                Rect {
+                    x: content_area.x + col,
+                    y: content_area.y,
+                    width: 1,
+                    height: 1,
+                },
+                idx,
+                action,
+            ));
+        }
+    }
 
     header_spans.push(Span::styled(
         "▲",
@@ -359,15 +404,32 @@ fn draw_message_box(
     };
     f.render_widget(header, header_area);
 
-    // Content starts after header
+    // Keyboard hints only for the selected message, so the controls are
+    // discoverable without cluttering every box.
     let mut content_y = content_area.y + 1;
-    let remaining_height = content_area.height.saturating_sub(1);
+    let mut remaining_height = content_area.height.saturating_sub(1);
+    if selected && (can_move_up || can_move_down) {
+        let hint = Paragraph::new(Line::from(Span::styled(
+            "Shift+←/→ reorder · d delete · u undo",
+            meta_style,
+        )));
+        f.render_widget(
+            hint,
+            Rect {
+                x: content_area.x,
+                y: content_y,
+                width: content_area.width,
+                height: 1,
+            },
+        );
+        content_y += 1;
+        remaining_height = remaining_height.saturating_sub(1);
+    }
 
     if remaining_height == 0 {
         return;
     }
 
-    // Render message content
     if !msg.content.is_empty() {
         let content_lines = wrapped_line_count(&msg.content, content_area.width);
         let content_height = (content_lines as u16).min(remaining_height);
@@ -386,16 +448,14 @@ fn draw_message_box(
         content_y += content_height;
     }
 
-    // Render attachments
     for att in &msg.attachments {
         if content_y >= content_area.y + content_area.height {
             break;
         }
 
         if is_image_mime(&att.mime_type) {
-            // Image attachment: filename line + thumbnail area
             let filename_line = Paragraph::new(Span::styled(
-                format!("🖼  {}", att.filename),
+                format!("image  {}", att.filename),
                 Style::default().fg(theme::CYAN),
             ));
             let filename_area = Rect {
@@ -407,7 +467,6 @@ fn draw_message_box(
             f.render_widget(filename_line, filename_area);
             content_y += 1;
 
-            // Record image for thumbnail rendering
             let thumb_height = THUMBNAIL_HEIGHT
                 .min((content_area.y + content_area.height).saturating_sub(content_y));
             if thumb_height > 0 {
@@ -428,9 +487,8 @@ fn draw_message_box(
                 content_y += thumb_height;
             }
         } else {
-            // Non-image attachment
             let att_line = Paragraph::new(Span::styled(
-                format!("📎 {}", att.filename),
+                format!("file  {}", att.filename),
                 Style::default().fg(theme::FAINT),
             ));
             let att_area = Rect {
@@ -444,14 +502,13 @@ fn draw_message_box(
         }
     }
 
-    // Render tool calls
     for tc in &msg.tool_calls {
         if content_y >= content_area.y + content_area.height {
             break;
         }
 
         let tc_line = Paragraph::new(Span::styled(
-            format!("→ {} {}", tc.name, compact_json(&tc.arguments)),
+            format!("call  {} {}", tc.name, compact_json(&tc.arguments)),
             Style::default().fg(theme::GREEN),
         ));
         let tc_area = Rect {
@@ -465,7 +522,6 @@ fn draw_message_box(
     }
 }
 
-/// Draw an error box.
 fn draw_error_box(f: &mut Frame, error: &str, area: Rect) {
     let block = Block::default()
         .borders(Borders::NONE)
@@ -482,7 +538,6 @@ fn draw_error_box(f: &mut Frame, error: &str, area: Rect) {
         return;
     }
 
-    // Header
     let header = Paragraph::new(Span::styled(
         "error",
         Style::default().fg(theme::RED).add_modifier(Modifier::BOLD),
@@ -497,7 +552,6 @@ fn draw_error_box(f: &mut Frame, error: &str, area: Rect) {
         },
     );
 
-    // Error content
     if inner.height > 1 {
         let content = Paragraph::new(error.to_string())
             .style(Style::default().fg(theme::RED))
@@ -514,10 +568,8 @@ fn draw_error_box(f: &mut Frame, error: &str, area: Rect) {
     }
 }
 
-/// Render image thumbnails at their designated positions.
 fn render_image_thumbnails(f: &mut Frame, app: &mut App, images: &[(ImageAttachment, Rect)]) {
-    // Check if we have graphics support
-    let mut picker = match graphics::get_picker() {
+    let picker = match graphics::get_picker() {
         Some(p) => p,
         None => return,
     };
@@ -527,29 +579,28 @@ fn render_image_thumbnails(f: &mut Frame, app: &mut App, images: &[(ImageAttachm
             continue;
         }
 
-        // Try to decode the image from cache
-        let decoded =
-            match app
-                .thumbnail_cache
-                .get_decoded(&img.filename, &img.data, &img.mime_type)
-            {
-                Some(d) => d,
-                None => continue,
-            };
+        let protocol = match app.thumbnail_cache.get_protocol(
+            &img.filename,
+            &img.data,
+            &img.mime_type,
+            *area,
+            picker,
+        ) {
+            Some(p) => p,
+            None => continue,
+        };
 
-        // Create thumbnail
-        let thumb_image = decoded
-            .image
-            .thumbnail((area.width as u32) * 10, (area.height as u32) * 20);
-
-        let mut protocol = picker.new_resize_protocol(thumb_image);
         let image_widget = StatefulImage::new(None).resize(Resize::Fit(None));
-        f.render_stateful_widget(image_widget, *area, &mut protocol);
+        f.render_stateful_widget(image_widget, *area, protocol);
     }
 }
 
-/// Get the message index at a given screen position, plus which control was clicked.
-/// Returns (message_index, action) where action is: 0=select, 1=move_up, 2=move_down, 3=delete
+/// Return the message index and action at a screen position.
+/// Actions: 0=select, 1=move_up, 2=move_down, 3=delete.
+///
+/// Uses the control and message-box rects recorded during the last draw so
+/// clicks line up with the exact rendered glyphs (including scroll offsets,
+/// borders, padding, and clipped headers).
 pub fn message_at_position(app: &App, area: Rect, x: u16, y: u16) -> Option<(usize, u8)> {
     let inner = area.inner(Margin {
         horizontal: 1,
@@ -560,46 +611,136 @@ pub fn message_at_position(app: &App, area: Rect, x: u16, y: u16) -> Option<(usi
         return None;
     }
 
+    if let Some((_, idx, action)) = app
+        .layout
+        .message_controls
+        .iter()
+        .find(|(rect, _, _)| contains(*rect, x, y))
+    {
+        return Some((*idx, *action));
+    }
+
+    if let Some((_, idx)) = app
+        .layout
+        .message_boxes
+        .iter()
+        .find(|(rect, _)| contains(*rect, x, y))
+    {
+        return Some((*idx, 0));
+    }
+
+    // Fallback for callers that invoke this with a layout not produced by a
+    // draw (e.g. tests): recompute boxes from the message list.
     let box_width = inner.width;
-    let content_width = box_width.saturating_sub(2); // padding only
+    let content_width = box_width.saturating_sub(2); // Horizontal padding; no borders.
 
     let mut y_offset = 0i32;
-    let scroll = app.message_scroll as i32;
+    let scroll = app.layout.transcript_scroll as i32;
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
-        let box_height = message_box_height(msg, content_width);
+        let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
+        let box_height = message_box_height(msg, content_width, hint);
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
 
         let click_y = (y - inner.y) as i32;
 
         if click_y >= box_top && click_y < box_bottom {
-            // Click is in this message box
-            let relative_y = click_y - box_top;
-
-            // Check if clicking on header row (first row)
-            if relative_y == 0 {
-                // Check if clicking on controls (right side)
-                let relative_x = x.saturating_sub(inner.x);
-                let controls_start = box_width.saturating_sub(8);
-
-                if relative_x >= controls_start {
-                    let control_offset = relative_x - controls_start;
-                    if control_offset < 2 {
-                        return Some((idx, 1)); // Move up
-                    } else if control_offset < 4 {
-                        return Some((idx, 2)); // Move down
-                    } else {
-                        return Some((idx, 3)); // Delete
-                    }
-                }
-            }
-
-            return Some((idx, 0)); // Just select
+            return Some((idx, 0)); // Select
         }
 
         y_offset += box_height as i32 + 1;
     }
 
     None
+}
+
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playground::Message;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn msg(content: &str) -> Message {
+        Message {
+            role: "user".into(),
+            content: content.into(),
+            model: None,
+            attachments: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            duration_ms: None,
+            tokens: None,
+            timestamp: None,
+            finish_reason: None,
+        }
+    }
+
+    fn app_with_messages(n: usize) -> App<'static> {
+        let cfg: crate::config::ApiConfig =
+            serde_yaml::from_str(crate::config::DEFAULT_CONFIGS[0].1).unwrap();
+        let mut app = App::new(vec![cfg]);
+        for i in 0..n {
+            app.playground.messages.push(msg(&format!("message {i}")));
+        }
+        app
+    }
+
+    fn cell_at(app: &mut App, width: u16, height: u16, glyph: &str) -> Option<(u16, u16)> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..height {
+            for x in 0..width {
+                if buffer.cell((x, y)).map(|c| c.symbol()) == Some(glyph) {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn header_control_click_targets_match_drawn_glyphs() {
+        let mut app = app_with_messages(2);
+        let (x, y) = cell_at(&mut app, 60, 14, "×").expect("drawn delete glyph");
+        assert_eq!(
+            message_at_position(&app, app.layout.transcript, x, y),
+            Some((0, 3)),
+            "clicking the visible × must delete message 0"
+        );
+        // Two columns left of × is the move-down arrow for the same message.
+        assert_eq!(
+            message_at_position(&app, app.layout.transcript, x - 2, y),
+            Some((0, 2))
+        );
+        // Four columns left is move-up.
+        assert_eq!(
+            message_at_position(&app, app.layout.transcript, x - 4, y),
+            Some((0, 1))
+        );
+    }
+
+    #[test]
+    fn clicking_anywhere_in_message_box_selects_it() {
+        let mut app = app_with_messages(2);
+        let _ = cell_at(&mut app, 60, 14, "×");
+        let area = app.layout.transcript;
+        let (box_area, idx) = *app
+            .layout
+            .message_boxes
+            .iter()
+            .find(|(_, i)| *i == 0)
+            .unwrap();
+        assert_eq!(idx, 0);
+        let cx = box_area.x + 2;
+        let cy = box_area.y + box_area.height / 2;
+        assert_eq!(message_at_position(&app, area, cx, cy), Some((0, 0)));
+    }
 }

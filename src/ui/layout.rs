@@ -1,4 +1,4 @@
-//! Main layout computation and drawing.
+//! Terminal layout and mouse-hit regions.
 
 use crate::app::App;
 use crate::state::Overlay;
@@ -30,12 +30,22 @@ pub struct AppLayout {
     pub composer: Rect,
     pub chips: Rect,
     pub sidebar: Option<Rect>,
-    /// Overlay area if one is open.
     pub overlay: Option<Rect>,
+    /// Effective transcript scroll offset used by the last draw, so hit
+    /// testing matches what is on screen even while following the latest turn.
+    pub transcript_scroll: u16,
+    pub transcript_max_scroll: u16,
+    /// Drawn reorder/delete control rects from the last transcript draw:
+    /// `(area, message index, action)` where action matches
+    /// `transcript::message_at_position` (1 = up, 2 = down, 3 = delete).
+    pub message_controls: Vec<(Rect, usize, u8)>,
+    /// Transcript message boxes from the last draw: `(area, message index)`.
+    /// Used to resolve clicks anywhere on a box to that message.
+    pub message_boxes: Vec<(Rect, usize)>,
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    // Paint the app background across the whole frame first.
+    // Paint the background first so later widgets draw over it.
     f.render_widget(
         Block::default().style(Style::default().bg(theme::BG)),
         f.area(),
@@ -46,7 +56,6 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(f.area());
 
-    // Sidebar is a fixed-width column on wide terminals, hidden below.
     let (main_area, sidebar_area) = if outer[0].width >= 100 {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
@@ -57,22 +66,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         (outer[0], None)
     };
 
+    let composer_h = super::composer::composer_height(app, main_area.height);
+    // Copy the bottom action strip and keep the composer fully on screen.
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(6),    // transcript
-            Constraint::Length(4), // composer
-            Constraint::Length(1), // chips
+            Constraint::Min(6),             // transcript
+            Constraint::Length(composer_h), // composer
+            Constraint::Length(1),          // chips
         ])
         .split(main_area);
 
-    // Store layout for mouse handling
     app.layout = AppLayout {
         transcript: rows[0],
         composer: rows[1],
         chips: rows[2],
         sidebar: sidebar_area,
         overlay: None,
+        transcript_scroll: 0,
+        transcript_max_scroll: 0,
+        message_controls: Vec::new(),
+        message_boxes: Vec::new(),
     };
 
     draw_transcript(f, app, rows[0]);
@@ -165,7 +179,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                     f,
                     &mut app.tool_result_textarea,
                     &format!(
-                        "Tool result for `{}`  (Enter sends & continues · Ctrl+J newline · Esc cancel)",
+                        "Tool result for `{}`  (Enter sends & continues · Alt+Enter or Ctrl+J newline · Esc cancel)",
                         name
                     ),
                     70,

@@ -1,9 +1,7 @@
-//! Keyboard and mouse input handling.
-
 use crate::app::App;
 
 use crate::request::RequestOutcome;
-use crate::state::{Cmd, Focus, Overlay, RowKind, ToolToggle, COMMANDS};
+use crate::state::{filtered_commands, Cmd, Focus, Overlay, RowKind, ToolToggle};
 use crate::ui::overlays::overlay_list_item_at_y;
 use crate::ui::sidebar::{sidebar_rows, sidebar_url_at_y};
 use crate::ui::transcript::message_at_position;
@@ -16,6 +14,7 @@ use tui_textarea::{Input, TextArea};
 pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> bool {
     use KeyCode::*;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
 
     // Modal surfaces own the keyboard until they close.
     match app.overlay {
@@ -57,19 +56,50 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         Some(Overlay::Palette) => {
             match key.code {
                 Esc => app.overlay = None,
+                Char('j') if ctrl => {
+                    let i = app.palette_state.selected().unwrap_or(0);
+                    let n = filtered_commands(&app.palette_query).len();
+                    if n > 0 {
+                        app.palette_state.select(Some((i + 1).min(n - 1)));
+                    }
+                }
+                Char('k') if ctrl => {
+                    let i = app.palette_state.selected().unwrap_or(0);
+                    app.palette_state.select(Some(i.saturating_sub(1)));
+                }
                 Up => {
                     let i = app.palette_state.selected().unwrap_or(0);
                     app.palette_state.select(Some(i.saturating_sub(1)));
                 }
                 Down => {
                     let i = app.palette_state.selected().unwrap_or(0);
-                    app.palette_state
-                        .select(Some((i + 1).min(COMMANDS.len() - 1)));
+                    let n = filtered_commands(&app.palette_query).len();
+                    if n > 0 {
+                        app.palette_state.select(Some((i + 1).min(n - 1)));
+                    }
+                }
+                Backspace => {
+                    app.palette_query.pop();
+                    app.palette_state.select(Some(0));
+                }
+                Char('u') if ctrl => {
+                    app.palette_query.clear();
+                    app.palette_state.select(Some(0));
+                }
+                Char(c) if !ctrl => {
+                    app.palette_query.push(c);
+                    app.palette_state.select(Some(0));
                 }
                 Enter => {
                     let idx = app.palette_state.selected().unwrap_or(0);
-                    app.overlay = None;
-                    if let Some((cmd, _, _)) = COMMANDS.get(idx) {
+                    let matches = filtered_commands(&app.palette_query);
+                    if let Some((cmd, _, _)) = matches.get(idx) {
+                        // Commands like AddTool and Schema open their own
+                        // overlay; only close the palette when they don't.
+                        let opened_other = matches!(*cmd, Cmd::AddTool | Cmd::Schema);
+                        if !opened_other {
+                            app.overlay = None;
+                        }
                         return run_command(app, *cmd);
                     }
                 }
@@ -80,8 +110,12 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         Some(Overlay::GetCode) | Some(Overlay::ProviderYaml) => {
             match key.code {
                 Esc | Enter => app.overlay = None,
-                Up => app.overlay_scroll = app.overlay_scroll.saturating_sub(1),
-                Down => app.overlay_scroll = app.overlay_scroll.saturating_add(1),
+                Up | Char('k') => app.overlay_scroll = app.overlay_scroll.saturating_sub(1),
+                Down | Char('j') => app.overlay_scroll = app.overlay_scroll.saturating_add(1),
+                PageUp => app.overlay_scroll = app.overlay_scroll.saturating_sub(10),
+                PageDown => app.overlay_scroll = app.overlay_scroll.saturating_add(10),
+                Home | Char('g') => app.overlay_scroll = 0,
+                End | Char('G') => app.overlay_scroll = u16::MAX,
                 _ => {}
             }
             return false;
@@ -89,9 +123,9 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         Some(Overlay::BaseUrl) => {
             match key.code {
                 Esc => {
-                    if !app.commit_url() {
-                        app.status = "Base URL edit discarded".into();
-                    }
+                    // Esc keeps an entered URL like Enter does; a link that
+                    // fails validation is discarded and closes the editor.
+                    app.commit_url();
                     app.overlay = None;
                 }
                 Enter => {
@@ -154,6 +188,28 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
                     }
                     app.overlay = None;
                 }
+                Char('z') if ctrl => match app.overlay {
+                    Some(Overlay::System) => {
+                        app.system_textarea.undo();
+                    }
+                    Some(Overlay::AddTool) => {
+                        app.tool_textarea.undo();
+                    }
+                    _ => {
+                        app.schema_textarea.undo();
+                    }
+                },
+                Char('y') if ctrl => match app.overlay {
+                    Some(Overlay::System) => {
+                        app.system_textarea.redo();
+                    }
+                    Some(Overlay::AddTool) => {
+                        app.tool_textarea.redo();
+                    }
+                    _ => {
+                        app.schema_textarea.redo();
+                    }
+                },
                 Char('t') if ctrl && app.overlay == Some(Overlay::AddTool) => {
                     app.add_tool();
                     app.overlay = None;
@@ -176,7 +232,7 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         Some(Overlay::Credentials) => {
             let keys = app.credential_keys();
             let required = app.required_credentials();
-            // Combined list: stored keys + missing required ones
+            // Match the stored-then-missing order drawn by the credentials overlay.
             let mut all_items: Vec<String> = keys.clone();
             for var in &required {
                 if !keys.contains(var) && !app.is_credential_set(var) {
@@ -197,17 +253,14 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
                     }
                 }
                 Char('a') => {
-                    // Add new credential
                     app.credential_name_textarea = TextArea::default();
                     app.credential_value_textarea = TextArea::default();
                     app.overlay = Some(Overlay::AddCredential);
                 }
                 Char('d') => {
-                    // Delete selected credential
                     app.remove_selected_credential();
                 }
                 Enter => {
-                    // Edit selected credential
                     if let Some(idx) = app.credentials_state.selected() {
                         if idx < all_items.len() {
                             let name = all_items[idx].clone();
@@ -225,13 +278,11 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
                     app.overlay = Some(Overlay::Credentials);
                 }
                 Tab | BackTab => {
-                    // Switch focus between name and value fields
                     app.credential_field_focus = 1 - app.credential_field_focus;
                 }
                 Enter => {
                     if app.save_credential() {
                         app.overlay = Some(Overlay::Credentials);
-                        // Reset selection to show the new credential
                         let keys = app.credential_keys();
                         if !keys.is_empty() {
                             app.credentials_state.select(Some(0));
@@ -256,6 +307,7 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
                     app.status = "Tool reply cancelled".into();
                 }
                 Char('j') if ctrl => app.tool_result_textarea.insert_newline(),
+                Enter if alt => app.tool_result_textarea.insert_newline(),
                 Enter => {
                     app.submit_tool_result();
                     app.overlay = None;
@@ -270,15 +322,34 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         None => {}
     }
 
-    // Composer editing: text goes to the textarea.
+    // Editing mode sends text to the composer instead of triggering shortcuts.
     if app.editing {
         match key.code {
-            Esc => app.editing = false,
+            Esc => {
+                app.editing = false;
+            }
+            Enter if alt => app.textarea.insert_newline(),
             Enter => send_message(app, client),
+            Tab => {
+                app.set_focus(Focus::Sidebar);
+            }
+            BackTab => {
+                app.set_focus(Focus::Transcript);
+            }
             Char('j') if ctrl => app.textarea.insert_newline(),
-            Char('p') if ctrl => {
-                app.palette_state.select(Some(0));
-                app.overlay = Some(Overlay::Palette);
+            Char('z') if ctrl => {
+                app.textarea.undo();
+            }
+            Char('y') if ctrl => {
+                app.textarea.redo();
+            }
+            Char('p') if ctrl => app.open_palette(),
+            Char('c') if ctrl => {
+                if app.in_flight() {
+                    cancel_request(app);
+                } else {
+                    return true;
+                }
             }
             _ => {
                 app.textarea.input(Input::from(key));
@@ -287,29 +358,66 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
         return false;
     }
 
-    // Normal mode.
     match key.code {
-        Char('q') => return true,
-        Char('i') => {
-            app.focus = Focus::Composer;
-            app.editing = true;
+        Char('c') if ctrl => {
+            if app.in_flight() {
+                cancel_request(app);
+            } else {
+                return true;
+            }
         }
+        Char('q') if !ctrl => return true,
+        Char('i') => app.set_focus(Focus::Composer),
+        Char('p') => app.open_palette(),
+        Char('u') => {
+            // Restore a cleared chat first (nothing else is in the transcript
+            // then); otherwise undo the last single-message deletion.
+            let restored = if app.playground.messages.is_empty() {
+                app.restore_cleared_chat()
+            } else {
+                app.undo_last_delete()
+            };
+            if !restored {
+                app.status = "Nothing to restore".into();
+            }
+        }
+
         Char('s') if !ctrl => return run_command(app, Cmd::SystemPrompt),
         Char('d') => handle_delete(app),
         Char(c) if c.is_ascii_digit() && c > '0' => app.switch_api((c as u8 - b'1') as usize),
         Tab => {
-            app.focus = match app.focus {
+            if app.focus == Focus::Composer {
+                app.editing = false;
+            }
+            app.set_focus(match app.focus {
                 Focus::Sidebar => Focus::Transcript,
                 Focus::Transcript => Focus::Composer,
                 Focus::Composer => Focus::Sidebar,
-            };
+            });
+        }
+        BackTab => {
+            if app.focus == Focus::Composer {
+                app.editing = false;
+            }
+            app.set_focus(match app.focus {
+                Focus::Sidebar => Focus::Composer,
+                Focus::Transcript => Focus::Sidebar,
+                Focus::Composer => Focus::Transcript,
+            });
         }
         Enter => handle_enter(app, client),
         Up | Down => handle_vertical(app, key.code == Down),
+        PageUp => app.scroll_transcript(-(app.layout.transcript.height.max(2) as i32 - 1)),
+        PageDown => app.scroll_transcript(app.layout.transcript.height.max(2) as i32 - 1),
+        Home => app.message_scroll = 0,
+        End => app.message_scroll = u16::MAX,
         Left | Right => handle_horizontal(app, key),
         Esc => {
             if app.in_flight() {
                 cancel_request(app);
+            } else if app.selected_message.is_some() {
+                app.selected_message = None;
+                app.status = "Selection cleared".into();
             }
         }
         _ if ctrl => match key.code {
@@ -319,10 +427,7 @@ pub fn handle_key(app: &mut App, client: &reqwest::Client, key: KeyEvent) -> boo
             Char('l') => return run_command(app, Cmd::Load),
             Char('t') => return run_command(app, Cmd::AddTool),
             Char('r') => return run_command(app, Cmd::ReplyAsTool),
-            Char('p') => {
-                app.palette_state.select(Some(0));
-                app.overlay = Some(Overlay::Palette);
-            }
+            Char('p') => app.open_palette(),
             _ => {}
         },
         _ => {}
@@ -362,11 +467,9 @@ fn handle_file_dialog_enter(app: &mut App) {
 }
 
 fn handle_delete(app: &mut App) {
-    // If in transcript mode with a selected message, delete that message
     if app.focus == Focus::Transcript {
         if let Some(idx) = app.selected_message {
             if app.delete_message(idx) {
-                // Adjust selection
                 let msg_count = app.playground.messages.len();
                 if msg_count == 0 {
                     app.selected_message = None;
@@ -399,7 +502,11 @@ fn handle_delete(app: &mut App) {
             }
         }
         None => {
-            app.playground.messages.pop();
+            if let Some(msg) = app.playground.messages.pop() {
+                let idx = app.playground.messages.len();
+                app.last_deleted_message = Some((idx, msg));
+                app.status = "Message deleted".into();
+            }
         }
     }
 }
@@ -427,8 +534,7 @@ fn handle_enter(app: &mut App, client: &reqwest::Client) {
         }
         _ => {
             if app.textarea.lines().iter().all(|l| l.trim().is_empty()) {
-                app.focus = Focus::Composer;
-                app.editing = true;
+                app.set_focus(Focus::Composer);
             } else {
                 send_message(app, client);
             }
@@ -455,9 +561,9 @@ fn handle_vertical(app: &mut App, down: bool) {
     match app.focus {
         Focus::Sidebar => move_sidebar_selection(app, down),
         Focus::Transcript => {
-            // Navigate between messages
             let msg_count = app.playground.messages.len();
             if msg_count == 0 {
+                app.selected_message = None;
                 return;
             }
             let current = app.selected_message.unwrap_or(0);
@@ -466,14 +572,16 @@ fn handle_vertical(app: &mut App, down: bool) {
             } else {
                 current.saturating_sub(1)
             };
+            let changed = app.selected_message != Some(next);
             app.selected_message = Some(next);
+            if changed {
+                app.scroll_selected_into_view();
+            }
+            // Selection changes do not reorder; keep the status line quiet so
+            // the footer keeps showing the last action.
         }
         Focus::Composer => {
-            app.message_scroll = if down {
-                app.message_scroll.saturating_add(1)
-            } else {
-                app.message_scroll.saturating_sub(1)
-            };
+            app.scroll_transcript(if down { 1 } else { -1 });
         }
     }
 }
@@ -492,19 +600,19 @@ fn handle_horizontal(app: &mut App, key: KeyEvent) {
             }
         }
     } else if app.focus == Focus::Transcript {
-        // Left/Right in transcript mode: reorder messages
         if let Some(idx) = app.selected_message {
             let shift = key.modifiers.contains(KeyModifiers::SHIFT);
             if shift {
-                // Shift+Left/Right moves the message
                 if key.code == KeyCode::Left || key.code == KeyCode::Up {
                     if app.move_message_up(idx) {
                         app.selected_message = Some(idx.saturating_sub(1));
+                        app.scroll_selected_into_view();
                         app.status = "Message moved up".into();
                     }
                 } else if key.code == KeyCode::Right || key.code == KeyCode::Down {
                     if app.move_message_down(idx) {
                         app.selected_message = Some(idx + 1);
+                        app.scroll_selected_into_view();
                         app.status = "Message moved down".into();
                     }
                 }
@@ -513,7 +621,6 @@ fn handle_horizontal(app: &mut App, key: KeyEvent) {
     }
 }
 
-/// Runs a command palette entry.
 pub fn run_command(app: &mut App, cmd: Cmd) -> bool {
     match cmd {
         Cmd::Attach | Cmd::Load => {
@@ -541,10 +648,12 @@ pub fn run_command(app: &mut App, cmd: Cmd) -> bool {
         Cmd::Schema => open_schema(app),
         Cmd::Credentials => app.begin_manage_credentials(),
         Cmd::ClearChat => {
+            app.save_clear_checkpoint();
             app.playground.messages.clear();
             app.error_text = None;
+            app.selected_message = None;
             app.message_scroll = u16::MAX;
-            app.status = "Chat cleared".into();
+            app.status = "Chat cleared (u restores it)".into();
         }
         Cmd::ReplyAsTool => app.begin_reply_as_tool(),
         Cmd::CancelRequest => cancel_request(app),
@@ -636,8 +745,7 @@ pub fn send_message(app: &mut App, client: &reqwest::Client) {
     spawn_request(app, client);
 }
 
-/// Sends the current conversation without adding a user turn — used to
-/// continue after answering a tool call.
+/// Send the current conversation without adding a user turn after a tool result.
 pub fn continue_turn(app: &mut App, client: &reqwest::Client) {
     if app.in_flight() {
         app.status = "Still waiting for the previous response...".into();
@@ -670,6 +778,7 @@ pub fn cancel_request(app: &mut App) {
 fn spawn_request(app: &mut App, client: &reqwest::Client) {
     app.error_text = None;
     app.status = "Sending...".into();
+    app.capture_request_model();
 
     // Built-in providers stream; custom providers use the one-shot path.
     if let Some((url, headers, body)) = app.build_stream_request() {
@@ -692,9 +801,8 @@ fn spawn_request(app: &mut App, client: &reqwest::Client) {
             let client = client.clone();
             app.request_started = Some(std::time::Instant::now());
             app.pending = Some(tokio::spawn(async move {
-                // Bounded retries with backoff on transient failures (429/5xx
-                // and transport errors); each attempt is capped by a timeout so
-                // a hung request can't stall the playground forever.
+                // Retry transient 429/5xx and transport failures with bounded backoff.
+                // Cap each attempt by a timeout so a hung request cannot stall the playground.
                 const MAX_ATTEMPTS: u32 = 3;
                 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
                 let mut attempt = 0u32;
@@ -751,7 +859,46 @@ fn spawn_request(app: &mut App, client: &reqwest::Client) {
     }
 }
 
-// ============ Mouse Handling ============
+/// Insert a bracketed paste into whichever editor has focus.
+pub fn paste_into_focused(app: &mut App, text: &str) {
+    fn put(area: &mut TextArea, text: &str) {
+        area.insert_str(text);
+    }
+    match app.overlay {
+        Some(Overlay::System) => put(&mut app.system_textarea, text),
+        Some(Overlay::AddTool) => put(&mut app.tool_textarea, text),
+        Some(Overlay::Schema) => put(&mut app.schema_textarea, text),
+        Some(Overlay::BaseUrl) => put(&mut app.url_textarea, text),
+        Some(Overlay::Model) => put(&mut app.model_textarea, text),
+        Some(Overlay::EditParam(_)) => put(&mut app.param_textarea, text),
+        Some(Overlay::ToolResult) => put(&mut app.tool_result_textarea, text),
+        Some(Overlay::AddCredential) => {
+            if app.credential_field_focus == 0 {
+                put(&mut app.credential_name_textarea, text);
+            } else {
+                put(&mut app.credential_value_textarea, text);
+            }
+        }
+        Some(Overlay::Export) => {
+            app.export_name.push_str(&text.replace('\n', " "));
+        }
+        Some(Overlay::Palette) => {
+            for c in text.chars().filter(|c| *c != '\n' && *c != '\r') {
+                app.palette_query.push(c);
+            }
+            app.palette_state.select(Some(0));
+        }
+        Some(_) => {}
+        None => {
+            if app.editing {
+                put(&mut app.textarea, text);
+            } else {
+                app.set_focus(Focus::Composer);
+                put(&mut app.textarea, text);
+            }
+        }
+    }
+}
 
 /// Handle mouse events. Returns true to quit.
 pub fn handle_mouse(app: &mut App, client: &reqwest::Client, mouse: MouseEvent) -> bool {
@@ -766,11 +913,10 @@ pub fn handle_mouse(app: &mut App, client: &reqwest::Client, mouse: MouseEvent) 
 }
 
 fn handle_click(app: &mut App, client: &reqwest::Client, x: u16, y: u16) -> bool {
-    // If overlay is open, handle clicks within it
     if let Some(ref overlay) = app.overlay.clone() {
         if let Some(area) = app.layout.overlay {
             if !contains(area, x, y) {
-                // Click outside overlay closes it (except for text editors)
+                // System applies edits on an outside click; other non-editor overlays close.
                 match overlay {
                     Overlay::System => {
                         app.playground.system_prompt = app.system_textarea.lines().join("\n");
@@ -782,45 +928,42 @@ fn handle_click(app: &mut App, client: &reqwest::Client, x: u16, y: u16) -> bool
                     | Overlay::Model
                     | Overlay::ToolResult
                     | Overlay::EditParam(_) => {
-                        // Don't close on outside click for text entry
+                        // These text-entry overlays stay open on outside clicks.
                     }
                     _ => app.overlay = None,
                 }
                 return false;
             }
 
-            // Handle click inside overlay
             return handle_overlay_click(app, client, overlay.clone(), area, x, y);
         }
         return false;
     }
 
-    // Click on sidebar
     if let Some(sidebar) = app.layout.sidebar {
         if contains(sidebar, x, y) {
-            app.focus = Focus::Sidebar;
+            app.set_focus(Focus::Sidebar);
             if sidebar_url_at_y(sidebar, y) {
                 app.begin_edit_url();
                 return false;
             }
             if let Some(row_idx) = sidebar_row_at_y(app, sidebar, y) {
                 app.sidebar_state.select(Some(row_idx));
-                // Double-click effect: activate the row
+                // A row click selects and activates it.
                 handle_sidebar_activate(app);
             }
             return false;
         }
     }
 
-    // Click on transcript
     if contains(app.layout.transcript, x, y) {
-        app.focus = Focus::Transcript;
-        // Check if clicking on a message or its controls
+        app.set_focus(Focus::Transcript);
         if let Some((idx, action)) = message_at_position(app, app.layout.transcript, x, y) {
             match action {
                 0 => {
-                    // Just select
+                    // Select
                     app.selected_message = Some(idx);
+                    app.scroll_selected_into_view();
                 }
                 1 => {
                     // Move up
@@ -854,16 +997,13 @@ fn handle_click(app: &mut App, client: &reqwest::Client, x: u16, y: u16) -> bool
         return false;
     }
 
-    // Click on composer
     if contains(app.layout.composer, x, y) {
-        app.focus = Focus::Composer;
-        app.editing = true;
+        app.set_focus(Focus::Composer);
         return false;
     }
 
-    // Click on chips (attach button)
     if contains(app.layout.chips, x, y) {
-        // Check if clicked on "[+] attach"
+        // The attach chip occupies the first 12 columns.
         if x < app.layout.chips.x + 12 {
             run_command(app, Cmd::Attach);
         }
@@ -890,10 +1030,14 @@ fn handle_overlay_click(
             }
         }
         Overlay::Palette => {
-            if let Some(idx) = overlay_list_item_at_y(area, y, COMMANDS.len()) {
+            let matches = filtered_commands(&app.palette_query);
+            if let Some(idx) = overlay_list_item_at_y(area, y, matches.len()) {
                 app.palette_state.select(Some(idx));
-                app.overlay = None;
-                if let Some((cmd, _, _)) = COMMANDS.get(idx) {
+                if let Some((cmd, _, _)) = matches.get(idx) {
+                    let opened_other = matches!(*cmd, Cmd::AddTool | Cmd::Schema);
+                    if !opened_other {
+                        app.overlay = None;
+                    }
                     return run_command(app, *cmd);
                 }
             }
@@ -909,20 +1053,24 @@ fn handle_overlay_click(
             }
             if !all_items.is_empty() {
                 if let Some(idx) = overlay_list_item_at_y(area, y, all_items.len()) {
+                    let is_selected = app.credentials_state.selected() == Some(idx);
                     app.credentials_state.select(Some(idx));
-                    // Double click would edit, single click just selects
+                    if is_selected {
+                        // Clicking the selected row opens the editor, like Enter.
+                        let name = all_items[idx].clone();
+                        app.begin_add_credential(&name);
+                    }
                 }
             }
         }
         _ => {
-            // Other overlays don't have clickable lists
+            // Other overlays do not have clickable lists.
         }
     }
     false
 }
 
 fn handle_scroll(app: &mut App, x: u16, y: u16, down: bool) -> bool {
-    // Scroll in overlay if open
     if app.overlay.is_some() {
         if let Some(area) = app.layout.overlay {
             if contains(area, x, y) {
@@ -939,12 +1087,15 @@ fn handle_scroll(app: &mut App, x: u16, y: u16, down: bool) -> bool {
                     }
                     Some(Overlay::Palette) => {
                         let i = app.palette_state.selected().unwrap_or(0);
-                        let next = if down {
-                            (i + 1).min(COMMANDS.len() - 1)
-                        } else {
-                            i.saturating_sub(1)
-                        };
-                        app.palette_state.select(Some(next));
+                        let n = filtered_commands(&app.palette_query).len();
+                        if n > 0 {
+                            let next = if down {
+                                (i + 1).min(n - 1)
+                            } else {
+                                i.saturating_sub(1)
+                            };
+                            app.palette_state.select(Some(next));
+                        }
                     }
                     Some(Overlay::GetCode) | Some(Overlay::ProviderYaml) => {
                         app.overlay_scroll = if down {
@@ -979,7 +1130,6 @@ fn handle_scroll(app: &mut App, x: u16, y: u16, down: bool) -> bool {
         }
     }
 
-    // Scroll in sidebar
     if let Some(sidebar) = app.layout.sidebar {
         if contains(sidebar, x, y) {
             move_sidebar_selection(app, down);
@@ -987,14 +1137,13 @@ fn handle_scroll(app: &mut App, x: u16, y: u16, down: bool) -> bool {
         }
     }
 
-    // Scroll in transcript
     if contains(app.layout.transcript, x, y) {
         let scroll_amount = 3u16;
-        app.message_scroll = if down {
-            app.message_scroll.saturating_add(scroll_amount)
+        app.scroll_transcript(if down {
+            scroll_amount as i32
         } else {
-            app.message_scroll.saturating_sub(scroll_amount)
-        };
+            -(scroll_amount as i32)
+        });
         return false;
     }
 
@@ -1021,7 +1170,6 @@ fn handle_sidebar_activate(app: &mut App) {
     }
 }
 
-/// Returns which sidebar row index was clicked.
 fn sidebar_row_at_y(app: &App, area: Rect, y: u16) -> Option<usize> {
     use ratatui::layout::Margin;
 

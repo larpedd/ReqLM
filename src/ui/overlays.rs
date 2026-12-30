@@ -1,7 +1,6 @@
-//! Overlay dialogs (file picker, palette, text editors, etc.)
+//! File, command, credential, and text-editor overlays.
 
 use crate::app::App;
-use crate::state::COMMANDS;
 use crate::theme;
 use crate::ui::transcript::wrapped_line_count;
 use ratatui::{
@@ -56,7 +55,7 @@ pub fn draw_file_dialog(f: &mut Frame, app: &mut App) -> Rect {
                 .style(Style::default().bg(theme::PANEL))
                 .title(Span::styled(
                     format!(
-                        "Select File — {}  (⏎ select · Esc cancel)",
+                        "Open file · {}  (Enter select · Esc cancel)",
                         app.current_dir.display()
                     ),
                     Style::default().fg(theme::STRONG),
@@ -80,7 +79,7 @@ pub fn draw_export_dialog(f: &mut Frame, app: &App) -> Rect {
                 .border_style(Style::default().fg(theme::BORDER))
                 .style(Style::default().bg(theme::PANEL))
                 .title(Span::styled(
-                    "Export Playground  (⏎ save · Esc cancel)",
+                    "Export playground  (Enter save · Esc cancel)",
                     Style::default().fg(theme::STRONG),
                 )),
         )
@@ -93,19 +92,27 @@ pub fn draw_palette(f: &mut Frame, app: &mut App) -> Rect {
     let area = centered_rect(56, 62, f.area());
     f.render_widget(Clear, area);
 
-    let items: Vec<ListItem> = COMMANDS
-        .iter()
-        .map(|(_, label, shortcut)| {
-            let pad = 36usize.saturating_sub(label.chars().count());
-            ListItem::new(Line::from(vec![
-                Span::styled((*label).to_string(), Style::default().fg(theme::TEXT)),
-                Span::styled(
-                    format!("{}{}", " ".repeat(pad), shortcut),
-                    Style::default().fg(theme::FAINT),
-                ),
-            ]))
-        })
-        .collect();
+    let matches = crate::state::filtered_commands(&app.palette_query);
+    let items: Vec<ListItem> = if matches.is_empty() {
+        vec![ListItem::new(Line::from(Span::styled(
+            "No matching commands",
+            Style::default().fg(theme::MUTED),
+        )))]
+    } else {
+        matches
+            .iter()
+            .map(|(_, label, shortcut)| {
+                let pad = 36usize.saturating_sub(label.chars().count());
+                ListItem::new(Line::from(vec![
+                    Span::styled((*label).to_string(), Style::default().fg(theme::TEXT)),
+                    Span::styled(
+                        format!("{}{}", " ".repeat(pad), shortcut),
+                        Style::default().fg(theme::FAINT),
+                    ),
+                ]))
+            })
+            .collect()
+    };
 
     let list = List::new(items)
         .block(
@@ -114,13 +121,28 @@ pub fn draw_palette(f: &mut Frame, app: &mut App) -> Rect {
                 .border_style(Style::default().fg(theme::BORDER))
                 .style(Style::default().bg(theme::PANEL))
                 .title(Span::styled(
-                    "Commands  (↑↓ · ⏎ run · Esc close)",
+                    format!(
+                        "Commands  type to filter{}  (↑↓ move · Enter run · Esc close)",
+                        if app.palette_query.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", app.palette_query)
+                        }
+                    ),
                     Style::default().fg(theme::STRONG),
                 )),
         )
         .highlight_style(Style::default().bg(theme::SELECT))
         .highlight_symbol("› ");
-    f.render_stateful_widget(list, area, &mut app.palette_state);
+    let mut state = app.palette_state.clone();
+    if matches.is_empty() {
+        state.select(None);
+    } else {
+        let selected = state.selected().unwrap_or(0).min(matches.len() - 1);
+        state.select(Some(selected));
+        app.palette_state.select(Some(selected));
+    }
+    f.render_stateful_widget(list, area, &mut state);
     area
 }
 
@@ -210,7 +232,7 @@ pub fn draw_base_url(f: &mut Frame, app: &mut App) -> Rect {
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL))
         .title(Span::styled(
-            "Base URL  (⏎ apply · Ctrl+S write to disk · Esc close)",
+            "Base URL  (Enter apply · Ctrl+S write to disk · Esc close)",
             Style::default().fg(theme::STRONG),
         ));
     let input_area = block.inner(chunks[0]);
@@ -299,7 +321,7 @@ pub fn draw_model_editor(f: &mut Frame, app: &mut App) -> Rect {
         .border_style(Style::default().fg(theme::BORDER))
         .style(Style::default().bg(theme::PANEL))
         .title(Span::styled(
-            "Edit model  (⏎ apply · Esc cancel)",
+            "Edit model  (Enter apply · Esc cancel)",
             Style::default().fg(theme::STRONG),
         ));
     app.model_textarea.set_block(block);
@@ -375,7 +397,7 @@ pub fn draw_param_editor(f: &mut Frame, app: &mut App, key: &str) -> Rect {
         .constraints([Constraint::Length(3), Constraint::Min(0)])
         .split(area);
 
-    let title = format!("Edit {}  (⏎ apply · Esc cancel)", key);
+    let title = format!("Edit {}  (Enter apply · Esc cancel)", key);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::BORDER))
@@ -388,7 +410,6 @@ pub fn draw_param_editor(f: &mut Frame, app: &mut App, key: &str) -> Rect {
         .set_cursor_style(Style::default().add_modifier(Modifier::REVERSED));
     f.render_widget(&app.param_textarea, chunks[0]);
 
-    // Show hint about valid values
     let hint_lines = vec![
         Line::from(vec![Span::styled(
             hint_text,
@@ -414,9 +435,8 @@ pub fn draw_param_editor(f: &mut Frame, app: &mut App, key: &str) -> Rect {
     area
 }
 
-/// Returns the list item index clicked within an overlay, if applicable.
+/// Map a click inside a bordered overlay list to its item index.
 pub fn overlay_list_item_at_y(area: Rect, y: u16, item_count: usize) -> Option<usize> {
-    // Account for border (1 line top)
     if y <= area.y || y >= area.y + area.height - 1 {
         return None;
     }
@@ -435,24 +455,26 @@ pub fn draw_credentials(f: &mut Frame, app: &mut App) -> Rect {
     let keys = app.credential_keys();
     let required = app.required_credentials();
 
-    // Build list items: stored credentials + missing required ones
+    // Keep stored credentials before missing required entries.
     let mut items: Vec<ListItem> = Vec::new();
 
-    // Show stored credentials
     for key in &keys {
-        let status = if app.is_credential_set(key) {
-            "●"
+        let is_set = app.is_credential_set(key);
+        let (status, status_color) = if is_set {
+            ("●", theme::GREEN)
         } else {
-            "○"
+            ("○", theme::FAINT)
         };
-        items.push(ListItem::new(Line::from(vec![
-            Span::styled(format!("{} ", status), Style::default().fg(theme::GREEN)),
+        let mut spans = vec![
+            Span::styled(format!("{} ", status), Style::default().fg(status_color)),
             Span::styled(key.to_string(), Style::default().fg(theme::TEXT)),
-            Span::styled("  ••••••••", Style::default().fg(theme::FAINT)),
-        ])));
+        ];
+        if !is_set {
+            spans.push(Span::styled("  not set", Style::default().fg(theme::FAINT)));
+        }
+        items.push(ListItem::new(Line::from(spans)));
     }
 
-    // Show missing required credentials
     for var in &required {
         if !keys.contains(var) && !app.is_credential_set(var) {
             items.push(ListItem::new(Line::from(vec![
@@ -477,7 +499,7 @@ pub fn draw_credentials(f: &mut Frame, app: &mut App) -> Rect {
                 .border_style(Style::default().fg(theme::BORDER))
                 .style(Style::default().bg(theme::PANEL))
                 .title(Span::styled(
-                    "API Keys  (a: add · d: delete · ⏎: edit · Esc: close)",
+                    "API keys  (a add · d delete · Enter edit · Esc close)",
                     Style::default().fg(theme::STRONG),
                 )),
         )
@@ -494,16 +516,15 @@ pub fn draw_add_credential(f: &mut Frame, app: &mut App) -> Rect {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Name field
-            Constraint::Length(3), // Value field
-            Constraint::Min(0),    // Hints
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Min(0),
         ])
         .split(area);
 
     let name_focused = app.credential_field_focus == 0;
     let value_focused = app.credential_field_focus == 1;
 
-    // Name field
     let name_border_color = if name_focused {
         theme::BLUE
     } else {
@@ -514,7 +535,7 @@ pub fn draw_add_credential(f: &mut Frame, app: &mut App) -> Rect {
         .border_style(Style::default().fg(name_border_color))
         .style(Style::default().bg(theme::PANEL))
         .title(Span::styled(
-            "Add API Key  (Tab: switch field · ⏎: save · Esc: cancel)",
+            "Add API key  (Tab switch field · Enter save · Esc cancel)",
             Style::default().fg(theme::STRONG),
         ));
     app.credential_name_textarea.set_block(name_block);
@@ -531,7 +552,6 @@ pub fn draw_add_credential(f: &mut Frame, app: &mut App) -> Rect {
     }
     f.render_widget(&app.credential_name_textarea, chunks[0]);
 
-    // Value field
     let value_border_color = if value_focused {
         theme::BLUE
     } else {
@@ -555,7 +575,6 @@ pub fn draw_add_credential(f: &mut Frame, app: &mut App) -> Rect {
     }
     f.render_widget(&app.credential_value_textarea, chunks[1]);
 
-    // Hints
     let hints = vec![
         Line::from(vec![Span::styled(
             "Credentials are stored in ~/.local/share/reqlm/credentials.json",

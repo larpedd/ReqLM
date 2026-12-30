@@ -8,7 +8,6 @@ headers:
   Content-Type: application/json
   Authorization: "Bearer ${OPENAI_API_KEY}"
 
-# Request body template - uses Handlebars-style placeholders
 body:
   model: "${model}"
   messages: "${messages}"
@@ -18,7 +17,6 @@ body:
   tool_choice: "${tool_choice}"
   response_format: "${response_format}"
 
-# How to build messages array
 message_format:
   role_field: role
   content_field: content
@@ -28,11 +26,10 @@ message_format:
     assistant: assistant
     tool: tool
 
-# File attachment handling
 attachments:
   method: inline_base64  # inline_base64 | url | multipart
   content_structure:
-    type: array  # content becomes array when attachments present
+    type: array  # Content becomes an array when attachments are present.
     text_item:
       type: text
       text: "${text}"
@@ -40,14 +37,13 @@ attachments:
       type: image_url
       image_url:
         url: "data:${mime_type};base64,${base64_data}"
-    # OpenAI doesn't support video/audio in chat, but we define for completeness
+    # Unsupported audio and video items fall back to plain text notes.
     audio_item: null
     video_item: null
     document_item:
       type: text
       text: "[Document: ${filename}]\n${extracted_text}"
 
-# Function/tool calling
 tools_format:
   wrapper_field: tools
   tool_structure:
@@ -65,7 +61,6 @@ tools_format:
       function:
         name: "${name}"
 
-# Structured output / JSON mode
 structured_output:
   json_mode:
     response_format:
@@ -78,7 +73,6 @@ structured_output:
         strict: true
         schema: "${schema}"
 
-# Response parsing
 response:
   content_path: choices[0].message.content
   tool_calls_path: choices[0].message.tool_calls

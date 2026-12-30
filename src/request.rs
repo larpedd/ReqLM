@@ -10,9 +10,8 @@ use std::collections::HashMap;
 /// A built request: the resolved URL, headers, and JSON body.
 pub type BuiltRequest = (String, HashMap<String, String>, Value);
 
-/// The providers whose request/response shapes are expressed in code.
-/// Everything else is driven by its YAML (`body:`, `tools_format:`,
-/// `attachments:`, `response:`), so a custom API is not second-class.
+/// Built-in providers use coded request and response shapes.
+/// Custom providers use YAML templates for bodies, tools, attachments, and responses.
 fn is_builtin(name: &str) -> bool {
     matches!(name, "openai" | "anthropic" | "google")
 }
@@ -27,11 +26,8 @@ fn single_placeholder(s: &str) -> Option<&str> {
     }
 }
 
-/// Substitute `${name}` placeholders throughout `tpl`. A string that is
-/// exactly `${name}` is replaced by the mapped value verbatim (preserving its
-/// JSON type); embedded occurrences are substituted as text. Object keys whose
-/// template value is an exact placeholder resolving to null are dropped, so an
-/// unused feature isn't emitted as `"key": null`.
+/// Substitute placeholders, preserving JSON types for exact matches and text for embedded ones.
+/// Drop object keys whose exact placeholder resolves to null.
 fn fill(tpl: &Value, vars: &HashMap<String, Value>) -> Value {
     match tpl {
         Value::String(s) => {
@@ -202,9 +198,8 @@ impl<'a> RequestBuilder<'a> {
         Ok((url, headers, body))
     }
 
-    /// Build a streaming request for the built-in providers: `stream: true`
-    /// for OpenAI/Anthropic, and Google's `:streamGenerateContent?alt=sse`
-    /// endpoint. Returns `None` for custom providers (one-shot path).
+    /// Enable streaming for built-in providers and return `None` for custom one-shot providers.
+    /// Google uses `:streamGenerateContent?alt=sse`; OpenAI and Anthropic set `stream: true`.
     pub fn build_stream(&self) -> Result<Option<BuiltRequest>> {
         let (url, headers, mut body) = self.build()?;
         match self.cfg.name.as_str() {
@@ -235,7 +230,6 @@ impl<'a> RequestBuilder<'a> {
         let mut headers = HashMap::new();
         for (k, v) in &self.cfg.headers {
             let mut val = v.clone();
-            // Replace ${VAR} references with values from credentials store or env
             for var_name in extract_var_refs(v) {
                 if let Some(var_val) = resolve_var(self.credentials, var_name) {
                     val = val.replace(&format!("${{{}}}", var_name), &var_val);
@@ -262,11 +256,9 @@ impl<'a> RequestBuilder<'a> {
         let messages = self.build_messages()?;
         let mut body = json!({});
 
-        // Basic fields
         body["model"] = json!(model);
         body["messages"] = messages.clone();
 
-        // Parameters
         for (k, v) in &self.playground.parameters {
             if k != "model" {
                 let key = self
@@ -279,7 +271,6 @@ impl<'a> RequestBuilder<'a> {
             }
         }
 
-        // System prompt handling
         if !self.playground.system_prompt.is_empty() {
             match self.cfg.name.as_str() {
                 "openai" => {
@@ -305,13 +296,11 @@ impl<'a> RequestBuilder<'a> {
             }
         }
 
-        // Tools
         if self.playground.tools_enabled && !self.playground.tools.is_empty() {
             let tools = self.build_tools()?;
             body["tools"] = tools;
         }
 
-        // Structured output
         if let Some(schema) = &self.playground.structured_output {
             match self.cfg.name.as_str() {
                 "openai" => {
@@ -342,7 +331,6 @@ impl<'a> RequestBuilder<'a> {
             }
         }
 
-        // Google-specific restructuring
         if self.cfg.name == "google" {
             let contents = self.build_google_contents()?;
             let mut generation = json!({
@@ -380,22 +368,19 @@ impl<'a> RequestBuilder<'a> {
         Ok(body)
     }
 
-    /// Request body for a custom provider, built from its `body:` template.
-    /// Placeholders (`${model}`, `${messages}`, `${system}`, `${tools}`, …)
-    /// resolve to computed values; keys whose placeholder resolves to null are
-    /// dropped so absent features aren't sent as `null`.
+    /// Build a custom body from its template and computed placeholders.
+    /// Null exact placeholders omit their keys.
     fn build_templated_body(&self) -> Result<Value> {
         let vars = self.template_vars()?;
         let tpl = serde_json::to_value(&self.cfg.body)?;
         Ok(fill(&tpl, &vars))
     }
 
-    /// Values every `${placeholder}` in a custom provider's templates can use.
+    /// Values available to placeholders in custom provider templates.
     fn template_vars(&self) -> Result<HashMap<String, Value>> {
         let sys = &self.playground.system_prompt;
         let mut vars: HashMap<String, Value> = HashMap::new();
-        // Playground parameters first, so a body template can reference any
-        // `${temperature}`-style value; computed keys below take precedence.
+        // Computed template values override same-named playground parameters.
         for (k, v) in &self.playground.parameters {
             vars.insert(k.clone(), v.clone());
         }
@@ -433,10 +418,8 @@ impl<'a> RequestBuilder<'a> {
         Ok(vars)
     }
 
-    /// The provider's `structured_output.json_schema` template with `${schema}`
-    /// filled in, or `json_mode` when no schema is set; `Null` when neither
-    /// applies. Placed by the `body:` template under `${response_format}` /
-    /// `${generation_config}`.
+    /// Fill the configured JSON schema or JSON-mode template, or return `Null`.
+    /// The body template places this under `${response_format}` or `${generation_config}`.
     fn fill_structured(&self) -> Result<Value> {
         let so = &self.cfg.structured_output;
         if let Some(schema) = &self.playground.structured_output {
@@ -473,14 +456,12 @@ impl<'a> RequestBuilder<'a> {
     fn build_messages(&self) -> Result<Value> {
         let mut msgs = Vec::new();
         for msg in &self.playground.messages {
-            // A tool result answers a prior tool call and has a provider-
-            // specific shape.
+            // Tool results use provider-specific shapes keyed to their original calls.
             if msg.role == "tool" && msg.tool_call_id.is_some() {
                 msgs.push(self.build_tool_result_message(msg));
                 continue;
             }
-            // An assistant turn that issued tool calls must echo them back so
-            // the next turn (the tool result) is meaningful to the model.
+            // Echo assistant tool calls so the following tool result has context.
             if msg.role == "assistant" && !msg.tool_calls.is_empty() {
                 msgs.push(self.build_assistant_toolcalls_message(msg));
                 continue;
@@ -555,7 +536,6 @@ impl<'a> RequestBuilder<'a> {
         }
     }
 
-    /// Serialize a tool-result message (a `tool` turn answering a call).
     fn build_tool_result_message(&self, msg: &Message) -> Value {
         let id = msg.tool_call_id.clone().unwrap_or_default();
         let name = msg.tool_name.clone().unwrap_or_default();
@@ -642,9 +622,8 @@ impl<'a> RequestBuilder<'a> {
         Ok(json!(parts))
     }
 
-    /// Content parts for a custom provider, from its
-    /// `attachments.content_structure` templates (`text_item`, `image_item`, …).
-    /// The result is the array that replaces the message's content field.
+    /// Build custom content parts from `attachments.content_structure` item templates.
+    /// Replace the message content field with the resulting array.
     fn build_content_templated(&self, msg: &Message) -> Result<Value> {
         let mut items = Vec::new();
         if !msg.content.is_empty() {
@@ -700,7 +679,7 @@ impl<'a> RequestBuilder<'a> {
     fn build_google_contents(&self) -> Result<Value> {
         let mut contents = Vec::new();
         for msg in &self.playground.messages {
-            // Tool result -> function response keyed by function name.
+            // Tool results become function responses keyed by function name.
             if msg.role == "tool" && msg.tool_call_id.is_some() {
                 contents.push(json!({
                     "role": "function",
@@ -713,7 +692,7 @@ impl<'a> RequestBuilder<'a> {
                 }));
                 continue;
             }
-            // Assistant turn that issued tool calls -> model turn with calls.
+            // Assistant tool calls become model turns with function calls.
             if msg.role == "assistant" && !msg.tool_calls.is_empty() {
                 let mut parts = Vec::new();
                 if !msg.content.is_empty() {
@@ -798,9 +777,8 @@ impl<'a> ResponseParser<'a> {
         (self.parse_content(body), self.parse_tool_calls(body))
     }
 
-    /// Content read from `response.content_path` for every provider. Falls
-    /// back to the built-in preset, then to the raw JSON, when the path is
-    /// absent or yields a non-string.
+    /// Read `response.content_path`, then fall back to the built-in preset or raw JSON.
+    /// Missing paths and non-string values use the fallback.
     fn parse_content(&self, body: &Value) -> String {
         if !self.cfg.response.content_path.is_empty() {
             if let Some(v) = json_path(body, &self.cfg.response.content_path) {
@@ -906,9 +884,8 @@ impl<'a> ResponseParser<'a> {
         }
     }
 
-    /// Resolve `response.tool_calls_path` for a custom provider. Supports a
-    /// trailing `[*]` wildcard and an optional `field=value` filter, then maps
-    /// each element through the conventional field names.
+    /// Resolve custom tool calls with an optional `[*]` wildcard and `field=value` filter.
+    /// Map elements using conventional field names.
     fn parse_tool_calls_generic(&self, body: &Value) -> Vec<ToolCall> {
         let path = self.cfg.response.tool_calls_path.trim();
         if path.is_empty() {
@@ -1040,6 +1017,7 @@ response:
         Message {
             role: role.into(),
             content: content.into(),
+            model: None,
             attachments: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -1207,6 +1185,31 @@ response:
         // tools/tool_choice are off, so their exact placeholders are dropped.
         assert!(b.get("tools").is_none());
         assert!(b.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn boilerplate_builds_a_custom_request() {
+        let cfg = builtin("boilerplate");
+        let mut pg = Playground {
+            messages: vec![msg("user", "hello")],
+            ..Default::default()
+        };
+        for (key, def) in &cfg.parameters {
+            pg.parameters.insert(key.clone(), def.default.clone());
+        }
+
+        let creds = Credentials::default();
+        let (url, _, body) = RequestBuilder::new(&cfg, &pg, cfg.base_url.clone(), &creds)
+            .build()
+            .unwrap();
+
+        assert_eq!(url, "https://api.example.com/v1/chat");
+        assert_eq!(body["model"], "your-model-id");
+        assert_eq!(body["temperature"], 0.7);
+        assert_eq!(body["max_tokens"], 1024);
+        assert_eq!(body["messages"][0]["content"], "hello");
+        assert!(body.get("tools").is_none());
+        assert!(body.get("response_format").is_none());
     }
 
     #[test]

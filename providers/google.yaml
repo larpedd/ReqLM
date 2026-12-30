@@ -27,7 +27,7 @@ message_format:
 attachments:
   method: inline_base64
   content_structure:
-    type: array  # parts is always array
+    type: array  # Content parts are always an array.
     text_item:
       text: "${text}"
     image_item:

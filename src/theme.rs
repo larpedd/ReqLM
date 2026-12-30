@@ -1,7 +1,5 @@
-//! Color palette sampled from the OpenCode terminal UI.
-//!
-//! Near-black background, hairline borders, blue role labels, orange model
-//! names, green code, gray metadata.
+//! OpenCode-inspired palette: near-black panels, hairline borders, blue roles,
+//! orange models, green code, and gray metadata.
 
 use ratatui::style::Color;
 

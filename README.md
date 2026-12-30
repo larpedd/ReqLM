@@ -1,10 +1,10 @@
 # ReqLM
 
-A terminal REST client for LLM inference, inspired by Postman.
+A modular playground for trying LLM APIs, inspired by Postman.
 
-Run settings/Tools sections, a prompt composer at the bottom, and a
-`ctrl+p` command palette. Provider YAML files live in
-`~/.local/share/reqlm/` (seeded with defaults on first run).
+The interface includes a chat transcript, provider and run settings, a prompt
+composer, and a `ctrl+p` command palette. Provider YAML files live in
+`~/.local/share/reqlm/` and are seeded with defaults on first run.
 
 ## Features
 
@@ -25,22 +25,29 @@ Run settings/Tools sections, a prompt composer at the bottom, and a
 | Key | Action |
 |-----|--------|
 | `q` | Quit |
-| `Tab` | Cycle panes (sidebar / transcript / composer) |
+| `Tab` / `Shift+Tab` | Cycle panes (sidebar / transcript / composer) |
 | `1-9` | Switch API provider (file-name order) |
 | `i` | Focus the prompt composer |
+| `p` | Command palette (same as `Ctrl+P`) |
 | `s` | Edit system instructions |
-| `Esc` | Exit input mode / close overlay / cancel in-flight request |
+| `u` | Undo the last message deletion / restore a cleared chat |
+| `Esc` | Exit input mode / close overlay / cancel in-flight request / clear selection |
 | `Enter` | Send message (composer) / activate sidebar row / edit or toggle value |
-| `Ctrl+J` | New line in the composer |
-| `d` | Delete last message / selected tool |
-| `↑/↓` | Scroll transcript / navigate sidebar / scroll overlay |
+| `Ctrl+J` or `Alt+Enter` | New line in the composer |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo in the composer and text overlays |
+| `d` | Delete selected message (transcript) / selected tool (sidebar) / last message |
+| `↑/↓` | Move transcript selection (auto-scrolls) / navigate sidebar / scroll composer |
+| `PageUp` / `PageDown` | Scroll the transcript a page |
+| `Home` / `End` | Scroll transcript to top / follow the latest message |
 | `←/→` | Adjust parameter / toggle switch (Shift: bigger steps) |
-| `Ctrl+P` | Command palette (every action, incl. Get code and base URL) |
+| `Shift+←/→` | Reorder the selected transcript message |
+| `Ctrl+P` | Command palette, type to filter (every action, incl. Get code and base URL) |
 | `Ctrl+A` | Attach file |
 | `Ctrl+E` | Export playground |
 | `Ctrl+L` | Load playground |
 | `Ctrl+T` | Add tool (name, description, parameters) |
 | `Ctrl+R` | Reply to a tool call with a result (continues the turn) |
+| `Ctrl+C` | Cancel an in-flight request, or quit when idle |
 | `Ctrl+S` | Write edited base URL back to the provider file (Base URL overlay) |
 | `Ctrl+S` | Set structured output schema (Schema overlay; empty clears) |
 | `Ctrl+K` | Manage API keys (credentials store) |
@@ -84,32 +91,21 @@ palette (`ctrl+p`):
 
 - `Enter` opens the base URL for editing. The line below shows the full request URL with `${model}` expanded, as it will be sent.
 - `Enter` or `Esc` applies it (Esc discards it if invalid). It must start with `http://` or `https://`; an empty value goes back to the default.
+  In the edit box: `Ctrl+Z` / `Ctrl+Y` undo and redo, bracketed paste inserts text.
+- Useful scroll keys in read-only overlays: `↑/↓` or `j`/`k`, `PageUp`/`PageDown`, `Home`/`End`, `g`/`G`.
 - The edit applies immediately and is remembered for that provider for the rest of the session, including across provider switches. Exports record it too.
 - `Ctrl+S` writes the base URL into the provider file so it survives restarts. Only the `base_url:` line is touched, so comments, formatting, and `endpoint:` are kept.
 
 ## Adding a Custom API
 
-Create `~/.local/share/reqlm/myapi.yaml`:
+Start with `providers/boilerplate.yaml`, a complete commented template. Copy it
+to `~/.local/share/reqlm/myapi.yaml` and edit it to match your API. Fresh setups
+also seed `boilerplate.yaml` alongside the default providers.
 
-```yaml
-name: myapi
-base_url: https://api.example.com
-endpoint: /chat
-method: POST
-
-headers:
-  Authorization: "Bearer ${MY_API_KEY}"
-
-message_format:
-  role_field: role
-  content_field: content
-  roles:
-    user: user
-    assistant: assistant
-
-response:
-  content_path: choices[0].message.content
-```
+Each `.yaml` file in that directory becomes a selectable provider. Change the
+provider name, request URL, credentials, model ID, request body, and response
+paths to match your API. The template also includes optional attachment,
+function-calling, and structured-output sections.
 
 The `providers/` directory in this repo is only the seed source that gets embedded
 in the binary. Editing it does not affect a copy that has already been seeded;

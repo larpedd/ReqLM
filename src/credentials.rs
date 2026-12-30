@@ -1,16 +1,12 @@
-//! Credentials store for API keys.
-//!
-//! Stores API keys in a JSON file at `~/.local/share/reqlm/credentials.json`.
-//! Keys are base64-encoded (not truly encrypted, but obfuscated) to avoid
-//! plain-text storage. For production use, consider integrating with the
-//! system keyring (e.g., via `keyring` crate).
+//! API keys are base64-encoded in `~/.local/share/reqlm/credentials.json`.
+//! Base64 only obfuscates keys; it does not encrypt them.
 
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
 
-/// In-memory credentials store.
+/// Credentials cached in memory and persisted as JSON.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Credentials {
     /// Map of variable name (e.g., "OPENAI_API_KEY") to obfuscated value.
@@ -19,7 +15,7 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    /// Load credentials from the default path, creating an empty store if none exists.
+    /// Load the default store, or return an empty store when its file is absent.
     pub fn load() -> Result<Self> {
         let path = credentials_path()?;
         if !path.exists() {
@@ -32,7 +28,7 @@ impl Credentials {
         Ok(creds)
     }
 
-    /// Save credentials to the default path.
+    /// Persist the store and return its path.
     pub fn save(&self) -> Result<PathBuf> {
         let path = credentials_path()?;
         if let Some(parent) = path.parent() {
@@ -41,7 +37,7 @@ impl Credentials {
         let content = serde_json::to_string_pretty(self)?;
         fs::write(&path, content).with_context(|| format!("Writing {}", path.display()))?;
 
-        // Set restrictive permissions on Unix
+        // Owner-only permissions protect the obfuscated keys from other users.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -52,13 +48,11 @@ impl Credentials {
         Ok(path)
     }
 
-    /// Store a key (will be obfuscated).
     pub fn set(&mut self, name: &str, value: &str) {
         let encoded = STANDARD.encode(value.as_bytes());
         self.keys.insert(name.to_string(), encoded);
     }
 
-    /// Retrieve a key (de-obfuscated).
     pub fn get(&self, name: &str) -> Option<String> {
         self.keys.get(name).and_then(|encoded| {
             STANDARD
@@ -68,50 +62,41 @@ impl Credentials {
         })
     }
 
-    /// Remove a key.
     pub fn remove(&mut self, name: &str) -> bool {
         self.keys.remove(name).is_some()
     }
 
-    /// Check if a key exists.
     #[allow(dead_code)]
     pub fn contains(&self, name: &str) -> bool {
         self.keys.contains_key(name)
     }
 
-    /// List all stored key names.
     pub fn keys(&self) -> Vec<&str> {
         self.keys.keys().map(String::as_str).collect()
     }
 
-    /// Number of stored credentials.
     #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.keys.len()
     }
 
-    /// Whether the store is empty.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
 }
 
-/// Path to the credentials file.
 pub fn credentials_path() -> Result<PathBuf> {
     let base = dirs::data_dir().context("Could not locate the user data directory")?;
     Ok(base.join(env!("CARGO_PKG_NAME")).join("credentials.json"))
 }
 
-/// Resolve an environment variable reference, checking the credentials store first,
-/// then falling back to actual environment variables.
+/// Resolve from the credentials store first, then the environment.
 pub fn resolve_var(creds: &Credentials, name: &str) -> Option<String> {
-    // First check credentials store
     if let Some(val) = creds.get(name) {
         if !val.is_empty() {
             return Some(val);
         }
     }
-    // Fall back to environment variable
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
@@ -126,7 +111,7 @@ pub fn extract_var_refs(s: &str) -> Vec<&str> {
     vars
 }
 
-/// Provider connection status based on credentials store and env vars.
+/// Derive connection status from stored credentials and environment variables.
 pub fn provider_status_with_creds(
     headers: &HashMap<String, String>,
     creds: &Credentials,
@@ -172,12 +157,10 @@ mod tests {
         let mut creds = Credentials::default();
         creds.set("API_KEY", "sk-test123");
 
-        // The stored value should be base64-encoded
         let raw = creds.keys.get("API_KEY").unwrap();
         assert_ne!(raw, "sk-test123");
         assert_eq!(STANDARD.decode(raw).unwrap(), b"sk-test123");
 
-        // But get() should return the original
         assert_eq!(creds.get("API_KEY"), Some("sk-test123".to_string()));
     }
 
@@ -198,7 +181,6 @@ mod tests {
         let mut creds = Credentials::default();
         creds.set("MY_VAR", "from_creds");
 
-        // Should return from credentials even if env var exists
         std::env::set_var("MY_VAR", "from_env");
         assert_eq!(
             resolve_var(&creds, "MY_VAR"),
@@ -206,7 +188,6 @@ mod tests {
         );
         std::env::remove_var("MY_VAR");
 
-        // Falls back to env if not in creds
         std::env::set_var("OTHER_VAR", "from_env");
         assert_eq!(
             resolve_var(&creds, "OTHER_VAR"),

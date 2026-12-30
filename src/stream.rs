@@ -1,9 +1,5 @@
-//! Incremental (SSE) streaming for the built-in providers.
-//!
-//! The parsing is split into pure, unit-testable pieces (`SseDecoder`,
-//! `StreamParser`) and a thin async task (`spawn_stream`) that owns the HTTP
-//! call. The task reports progress over a channel as `StreamEvent`s; dropping
-//! its sender signals the UI that the stream is finished.
+//! Incremental SSE streaming for built-in providers.
+//! Pure parsers feed a channel-backed async task; dropping its sender ends the UI stream.
 
 use crate::playground::ToolCall;
 use serde_json::{json, Value};
@@ -72,9 +68,7 @@ struct ToolAcc {
     args: String,
 }
 
-/// Accumulates a provider's streaming chunks into events. Text deltas are
-/// emitted as they arrive; tool calls (which stream as partial JSON) are
-/// buffered and emitted by `finish`.
+/// Emit text deltas immediately and buffer partial JSON tool calls until `finish`.
 pub struct StreamParser {
     kind: Kind,
     tools: BTreeMap<u64, ToolAcc>,
@@ -285,9 +279,8 @@ fn parse_args(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|_| json!({"_raw": s}))
 }
 
-/// POST `body` to `url` and stream the SSE response, reporting events on the
-/// returned receiver. The initial request gets the same timeout/retry policy
-/// as the non-streaming path; once bytes flow, no further retries happen.
+/// Stream SSE events with the standard initial timeout and retry policy.
+/// Stop retrying once response bytes arrive.
 pub fn spawn_stream(
     client: reqwest::Client,
     provider: String,
@@ -392,7 +385,7 @@ mod tests {
         assert!(d.push("data: {\"a\":1}\n").is_empty());
         let got = d.push("\ndata: hello\n\n");
         assert_eq!(got, vec!["{\"a\":1}".to_string(), "hello".to_string()]);
-        // multi-line data joins with newline
+        // Multi-line data joins with a newline.
         let got = d.push("data: one\ndata: two\n\n");
         assert_eq!(got, vec!["one\ntwo".to_string()]);
     }

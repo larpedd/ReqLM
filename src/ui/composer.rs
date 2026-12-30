@@ -1,4 +1,4 @@
-//! Composer (input) area and chips rendering.
+//! Prompt composer and attachment/tool status chips.
 
 use crate::app::App;
 use crate::theme;
@@ -10,15 +10,34 @@ use ratatui::{
     Frame,
 };
 
+/// Prompt composer height: one framed line per input line, clamped so the
+/// transcript keeps room on short terminals.
+pub fn composer_height(app: &App, total_height: u16) -> u16 {
+    let lines = app.textarea.lines().len().clamp(1, 6) as u16;
+    let ideal = lines + 2; // top and bottom border
+    ideal.clamp(3, total_height.saturating_sub(8).max(3))
+}
+
 pub fn draw_composer(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.focus == crate::state::Focus::Composer;
+    let border_color = if focused {
+        theme::BLUE
+    } else {
+        theme::BORDER
+    };
     let block = Block::default()
-        .borders(Borders::NONE)
-        .style(Style::default().bg(theme::PANEL));
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color))
+        .style(Style::default().bg(theme::PANEL))
+        .title(Span::styled(
+            "prompt",
+            Style::default().fg(theme::MUTED),
+        ));
 
     let empty = app.textarea.lines().iter().all(|l| l.is_empty());
     if empty && !app.editing {
         let placeholder = Paragraph::new(Span::styled(
-            "Start typing a prompt to see what our models can do",
+            "Ask the model something  (i or Tab to type)",
             Style::default().fg(theme::FAINT),
         ))
         .block(block)
@@ -44,10 +63,8 @@ pub fn draw_chips(f: &mut Frame, app: &App, area: Rect) {
         horizontal: 1,
         vertical: 0,
     });
-    let mut chips = vec![Span::styled(
-        "[+] attach",
-        Style::default().fg(theme::FAINT),
-    )];
+    let attach_label = "[+] attach";
+    let mut chips = vec![Span::styled(attach_label, Style::default().fg(theme::FAINT))];
     let chip = |text: &str| Span::styled(text.to_string(), Style::default().fg(theme::MUTED));
     if app.playground.tools_enabled && !app.playground.tools.is_empty() {
         chips.push(chip(&format!("  [tools {}]", app.playground.tools.len())));
@@ -55,15 +72,32 @@ pub fn draw_chips(f: &mut Frame, app: &App, area: Rect) {
     if app.playground.structured_output.is_some() {
         chips.push(chip("  [json schema]"));
     }
+    if !app.credential_keys().is_empty() || !app.required_credentials().is_empty() {
+        let missing: Vec<String> = app
+            .required_credentials()
+            .into_iter()
+            .filter(|name| !app.is_credential_set(name))
+            .collect();
+        if !missing.is_empty() {
+            chips.push(Span::styled(
+                format!("  [key missing: {}]", missing.join(", ")),
+                Style::default().fg(theme::RED),
+            ));
+        }
+    }
 
+    let run_label = "Enter run";
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(0), Constraint::Length(8)])
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(run_label.chars().count() as u16),
+        ])
         .split(inner);
     f.render_widget(Paragraph::new(Line::from(chips)), cols[0]);
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "⏎ run",
+            run_label,
             Style::default().fg(theme::FAINT),
         )))
         .alignment(Alignment::Right),

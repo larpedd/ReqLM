@@ -1,5 +1,3 @@
-//! Application state and core logic.
-
 use crate::config::ApiConfig;
 use crate::credentials::Credentials;
 use crate::graphics::ThumbnailCache;
@@ -26,9 +24,8 @@ pub struct App<'a> {
     pub current_config: usize,
     pub playground: Playground,
     pub focus: Focus,
-    /// Modal surface open above the main layout, if any.
     pub overlay: Option<Overlay>,
-    /// Composer textarea receiving keys (normal mode handles shortcuts).
+    /// Whether composer keys edit text instead of triggering normal-mode shortcuts.
     pub editing: bool,
     pub textarea: TextArea<'a>,
     pub system_textarea: TextArea<'a>,
@@ -48,10 +45,11 @@ pub struct App<'a> {
     pub error_text: Option<String>,
     pub status: String,
     pub sidebar_state: ListState,
-    /// Collapsed/expanded per section: Context, Providers, Run settings, Tools.
     pub sections_open: [bool; 4],
     pub sidebar_scroll: usize,
     pub palette_state: ListState,
+    /// Filter typed into the command palette; empty shows all commands.
+    pub palette_query: String,
     pub message_scroll: u16,
     pub overlay_scroll: u16,
     pub export_name: String,
@@ -62,7 +60,6 @@ pub struct App<'a> {
     pub url_overrides: HashMap<String, String>,
     /// In-flight model request, if any.
     pub pending: Option<tokio::task::JoinHandle<RequestOutcome>>,
-    /// When the in-flight request started.
     pub request_started: Option<Instant>,
     /// Streaming request state: the task handle, its event channel, and the
     /// index of the assistant message being filled in as tokens arrive.
@@ -71,18 +68,23 @@ pub struct App<'a> {
     pub streaming_index: Option<usize>,
     /// Tokens reported by the last response.
     pub usage_tokens: Option<u64>,
-
+    /// Model ID captured when the in-flight request was sent.
+    pub request_model: Option<String>,
+    /// Whether a streamed response already reported an error, so the closed
+    /// channel does not overwrite the status with "Response received".
+    pub stream_failed: bool,
+    /// Checkpoint of messages before `Clear chat`, so it can be undone.
+    pub clear_chat_checkpoint: Option<Vec<crate::playground::Message>>,
+    /// The most recently deleted message with its original index, for `u`.
+    pub last_deleted_message: Option<(usize, crate::playground::Message)>,
     /// Monotonic frame counter for spinner animation.
     pub tick: u64,
-    /// Computed layout areas for mouse hit testing.
     pub layout: AppLayout,
-    /// Credentials store for API keys.
     pub credentials: Credentials,
     /// Selected credential in the credentials overlay.
     pub credentials_state: ListState,
     /// Which field is focused in the add credential form (0 = name, 1 = value).
     pub credential_field_focus: usize,
-    /// Cache for decoded image thumbnails.
     pub thumbnail_cache: ThumbnailCache,
     /// Currently selected message index in the transcript (for reordering).
     pub selected_message: Option<usize>,
@@ -123,11 +125,12 @@ impl<'a> App<'a> {
             tool_result_id: None,
             tool_result_name: None,
             error_text: None,
-            status: "Press 'i' to type, ctrl+p for commands, 'q' to quit".into(),
+            status: "Press 'i' or Tab to type · Ctrl+P commands".into(),
             sidebar_state,
             sections_open: [true; 4],
             sidebar_scroll: 0,
             palette_state: ListState::default(),
+            palette_query: String::new(),
             message_scroll: u16::MAX,
             overlay_scroll: 0,
             export_name: String::new(),
@@ -141,6 +144,10 @@ impl<'a> App<'a> {
             stream_rx: None,
             streaming_index: None,
             usage_tokens: None,
+            request_model: None,
+            stream_failed: false,
+            clear_chat_checkpoint: None,
+            last_deleted_message: None,
             tick: 0,
             layout: AppLayout::default(),
             credentials,
@@ -149,6 +156,20 @@ impl<'a> App<'a> {
             thumbnail_cache: ThumbnailCache::new(),
             selected_message: None,
         }
+    }
+
+    /// Open the command palette with a fresh query.
+    pub fn open_palette(&mut self) {
+        self.palette_query.clear();
+        self.palette_state.select(Some(0));
+        self.overlay = Some(Overlay::Palette);
+    }
+
+    /// Move keyboard focus between panes. Only the composer edits text, so
+    /// focusing any other pane leaves editing mode.
+    pub fn set_focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.editing = focus == Focus::Composer;
     }
 
     pub fn current_config(&self) -> &ApiConfig {
@@ -168,7 +189,7 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Base URL for the current provider.
+    /// Provider override when set, otherwise the YAML base URL.
     pub fn active_base_url(&self) -> String {
         let cfg = self.current_config();
         self.url_overrides
@@ -253,6 +274,33 @@ impl<'a> App<'a> {
         Ok(path)
     }
 
+    /// Scroll the transcript by `delta` lines (negative scrolls back).
+    /// Reaching the bottom re-arms the follow-latest sentinel.
+    pub fn scroll_transcript(&mut self, delta: i32) {
+        let max_scroll = self.layout.transcript_max_scroll;
+        let current = if self.message_scroll == u16::MAX {
+            max_scroll
+        } else {
+            self.message_scroll.min(max_scroll)
+        };
+        let next = if delta >= 0 {
+            current.saturating_add(delta as u16).min(max_scroll)
+        } else {
+            current.saturating_sub((-delta) as u16)
+        };
+        self.message_scroll = if next >= max_scroll {
+            u16::MAX
+        } else {
+            next
+        };
+    }
+
+    /// Snapshot the model ID before the upcoming request replaces `parameters`.
+    /// Used to record which model produced an assistant message.
+    pub fn capture_request_model(&mut self) {
+        self.request_model = Some(self.current_model());
+    }
+
     pub fn add_user_message(&mut self) {
         let content = self.textarea.lines().join("\n");
         if content.trim().is_empty() {
@@ -265,6 +313,7 @@ impl<'a> App<'a> {
         self.playground.messages.push(Message {
             role: "user".into(),
             content,
+            model: None,
             attachments: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -307,6 +356,7 @@ impl<'a> App<'a> {
         self.playground.messages.push(Message {
             role: "user".into(),
             content: String::new(),
+            model: None,
             attachments: vec![Attachment {
                 filename,
                 mime_type: mime,
@@ -378,7 +428,6 @@ impl<'a> App<'a> {
         true
     }
 
-    /// Opens the parameter edit overlay for the given key.
     pub fn begin_edit_param(&mut self, key: &str) {
         let def = match self.current_config().parameters.get(key) {
             Some(d) => d,
@@ -390,7 +439,6 @@ impl<'a> App<'a> {
             .get(key)
             .cloned()
             .unwrap_or_else(|| def.default.clone());
-        // For select-style params (options), show the current value as text
         let display = match current.as_str() {
             Some(s) => s.to_string(),
             None => current.to_string(),
@@ -407,7 +455,6 @@ impl<'a> App<'a> {
         };
         let input = self.param_textarea.lines().join("").trim().to_string();
 
-        // If empty, reset to default
         if input.is_empty() {
             self.playground
                 .parameters
@@ -416,7 +463,6 @@ impl<'a> App<'a> {
             return true;
         }
 
-        // For option-based params, validate against the list
         if !def.options.is_empty() {
             if def.options.contains(&input) {
                 self.playground
@@ -430,7 +476,6 @@ impl<'a> App<'a> {
             }
         }
 
-        // For numeric params, parse and validate range
         if def.param_type == "float" {
             match input.parse::<f64>() {
                 Ok(val) => {
@@ -446,7 +491,6 @@ impl<'a> App<'a> {
                             return false;
                         }
                     }
-                    // Round to 1 decimal place
                     let rounded = (val * 10.0).round() / 10.0;
                     self.playground
                         .parameters
@@ -489,7 +533,6 @@ impl<'a> App<'a> {
             }
         }
 
-        // For string params, accept as-is
         self.playground
             .parameters
             .insert(key.to_string(), Value::String(input));
@@ -555,7 +598,6 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Append the tool-result message for the call being answered.
     pub fn submit_tool_result(&mut self) {
         let content = self.tool_result_textarea.lines().join("\n");
         if let Some(id) = self.tool_result_id.take() {
@@ -567,6 +609,7 @@ impl<'a> App<'a> {
             self.playground.messages.push(Message {
                 role: "tool".into(),
                 content,
+                model: None,
                 attachments: Vec::new(),
                 tool_calls: Vec::new(),
                 tool_call_id: Some(id),
@@ -609,6 +652,7 @@ impl<'a> App<'a> {
         self.playground.messages.push(Message {
             role: "assistant".into(),
             content: String::new(),
+            model: None,
             attachments: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -635,7 +679,6 @@ impl<'a> App<'a> {
                 if let Some(m) = self.playground.messages.get_mut(idx) {
                     m.content.push_str(&text);
                 }
-                self.message_scroll = u16::MAX;
                 self.status = "Streaming...".into();
             }
             StreamEvent::Usage(n) => {
@@ -653,7 +696,6 @@ impl<'a> App<'a> {
                 if let Some(m) = self.playground.messages.get_mut(idx) {
                     m.tool_calls = tcs;
                 }
-                self.message_scroll = u16::MAX;
             }
             StreamEvent::Failed(msg) => {
                 let empty = self
@@ -666,6 +708,8 @@ impl<'a> App<'a> {
                     self.playground.messages.remove(idx);
                     self.streaming_index = None;
                 }
+                self.stream_failed = true;
+                self.message_scroll = u16::MAX;
                 self.error_text = Some(msg.clone());
                 self.status = msg;
             }
@@ -683,11 +727,17 @@ impl<'a> App<'a> {
         if let Some(idx) = self.streaming_index.take() {
             if let Some(m) = self.playground.messages.get_mut(idx) {
                 m.duration_ms = duration_ms;
+                if m.model.is_none() {
+                    m.model = self.request_model.take();
+                }
             }
         }
-        if self.error_text.is_none() {
+        // A failed stream already set its error and status; do not overwrite it.
+        if !self.stream_failed && self.error_text.is_none() {
             self.status = "Response received".into();
         }
+        self.stream_failed = false;
+        self.request_model = None;
     }
 
     pub fn playground_yaml(&self) -> Result<String> {
@@ -757,11 +807,6 @@ impl<'a> App<'a> {
         self.file_list_state.select(Some(0));
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // Credentials management
-    // ─────────────────────────────────────────────────────────────────────────
-
-    /// Open the credentials management overlay.
     pub fn begin_manage_credentials(&mut self) {
         self.credential_name_textarea = TextArea::default();
         self.credential_value_textarea = TextArea::default();
@@ -772,16 +817,14 @@ impl<'a> App<'a> {
         self.overlay = Some(Overlay::Credentials);
     }
 
-    /// Open overlay to add a credential for a specific variable name.
     pub fn begin_add_credential(&mut self, var_name: &str) {
         self.credential_name_textarea = TextArea::from(vec![var_name.to_string()]);
         self.credential_value_textarea = TextArea::default();
-        // If name is pre-filled, focus the value field
+        // A pre-filled name starts on the value field.
         self.credential_field_focus = if var_name.is_empty() { 0 } else { 1 };
         self.overlay = Some(Overlay::AddCredential);
     }
 
-    /// Add or update a credential.
     pub fn save_credential(&mut self) -> bool {
         let name = self
             .credential_name_textarea
@@ -818,7 +861,6 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Remove the currently selected credential.
     pub fn remove_selected_credential(&mut self) -> bool {
         let keys = self.credential_keys();
         if let Some(idx) = self.credentials_state.selected() {
@@ -828,7 +870,6 @@ impl<'a> App<'a> {
                     match self.credentials.save() {
                         Ok(_) => {
                             self.status = format!("Removed {}", name);
-                            // Adjust selection
                             if keys.len() <= 1 {
                                 self.credentials_state.select(None);
                             } else if idx >= keys.len() - 1 {
@@ -846,7 +887,7 @@ impl<'a> App<'a> {
         false
     }
 
-    /// Get sorted list of credential names.
+    /// Credential names in sorted order.
     pub fn credential_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .credentials
@@ -858,7 +899,7 @@ impl<'a> App<'a> {
         keys
     }
 
-    /// Get the required credential variables for the current provider.
+    /// Credential variables required by the current provider.
     pub fn required_credentials(&self) -> Vec<String> {
         let cfg = self.current_config();
         let mut vars = Vec::new();
@@ -872,12 +913,83 @@ impl<'a> App<'a> {
         vars
     }
 
-    /// Check if a credential variable is configured (in store or env).
+    /// Whether a credential is configured in the store or environment.
     pub fn is_credential_set(&self, name: &str) -> bool {
         crate::credentials::resolve_var(&self.credentials, name).is_some()
     }
 
-    /// Move a message up in the conversation (swap with previous).
+    /// Keep the selected message visible. A selection at the end re-arms
+    /// follow-latest. Uses the layout recorded by the previous draw.
+    pub fn scroll_selected_into_view(&mut self) {
+        let Some(idx) = self.selected_message else {
+            return;
+        };
+        let area = self.layout.transcript;
+        if area.height == 0 {
+            return;
+        }
+        let content_width = area.width.saturating_sub(4);
+        let mut y = 0u16;
+        for (i, msg) in self.playground.messages.iter().enumerate() {
+            let hint = self.focus == crate::state::Focus::Transcript
+                && self.selected_message == Some(i);
+            let h = crate::ui::transcript::message_box_height_pub(msg, content_width, hint);
+            if i == idx {
+                let view_top = if self.message_scroll == u16::MAX {
+                    self.layout.transcript_max_scroll
+                } else {
+                    self.message_scroll
+                };
+                if y < view_top {
+                    self.message_scroll = y;
+                } else if y + h > view_top + area.height {
+                    let next = (y + h).saturating_sub(area.height);
+                    self.message_scroll = if next >= self.layout.transcript_max_scroll {
+                        u16::MAX
+                    } else {
+                        next
+                    };
+                }
+                return;
+            }
+            y = y.saturating_add(h).saturating_add(1);
+        }
+    }
+
+    /// Remember the transcript before `Clear chat` so it can be restored once.
+    pub fn save_clear_checkpoint(&mut self) {
+        if !self.playground.messages.is_empty() {
+            self.clear_chat_checkpoint = Some(self.playground.messages.clone());
+        }
+    }
+
+    /// Restore the transcript saved by the last `Clear chat`.
+    pub fn restore_cleared_chat(&mut self) -> bool {
+        let Some(msgs) = self.clear_chat_checkpoint.take() else {
+            return false;
+        };
+        self.playground.messages = msgs;
+        self.error_text = None;
+        self.message_scroll = u16::MAX;
+        self.selected_message = None;
+        self.status = "Chat restored".into();
+        true
+    }
+
+    /// Undo the most recent message deletion by reinserting it at its old
+    /// index. Clears the saved deletion.
+    pub fn undo_last_delete(&mut self) -> bool {
+        let Some((idx, msg)) = self.last_deleted_message.take() else {
+            return false;
+        };
+        let at = idx.min(self.playground.messages.len());
+        self.playground.messages.insert(at, msg);
+        self.selected_message = Some(at);
+        self.message_scroll = u16::MAX;
+        self.status = "Message restored".into();
+        true
+    }
+
     pub fn move_message_up(&mut self, idx: usize) -> bool {
         if idx > 0 && idx < self.playground.messages.len() {
             self.playground.messages.swap(idx, idx - 1);
@@ -887,7 +999,6 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Move a message down in the conversation (swap with next).
     pub fn move_message_down(&mut self, idx: usize) -> bool {
         if idx + 1 < self.playground.messages.len() {
             self.playground.messages.swap(idx, idx + 1);
@@ -897,22 +1008,73 @@ impl<'a> App<'a> {
         }
     }
 
-    /// Delete a specific message by index.
     pub fn delete_message(&mut self, idx: usize) -> bool {
         if idx < self.playground.messages.len() {
-            self.playground.messages.remove(idx);
+            let msg = self.playground.messages.remove(idx);
+            self.last_deleted_message = Some((idx, msg));
             true
         } else {
             false
         }
     }
-}
-
-#[cfg(test)]
+}#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{ParamDef, DEFAULT_CONFIGS};
     use serde_json::json;
+
+    #[test]
+    fn undo_restores_deleted_message_at_its_index() {
+        let mut cfg: crate::config::ApiConfig = serde_yaml::from_str(DEFAULT_CONFIGS[0].1).unwrap();
+        cfg.path = PathBuf::new();
+        let mut app = App::new(vec![cfg]);
+        for text in ["one", "two", "three"] {
+            app.playground.messages.push(Message {
+                role: "user".into(),
+                content: text.into(),
+                model: None,
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                duration_ms: None,
+                tokens: None,
+                timestamp: None,
+                finish_reason: None,
+            });
+        }
+        assert!(app.delete_message(1));
+        assert_eq!(app.playground.messages.len(), 2);
+        assert!(app.undo_last_delete());
+        assert_eq!(app.playground.messages[1].content, "two");
+        assert!(!app.undo_last_delete());
+    }
+
+    #[test]
+    fn clear_chat_checkpoint_restores_transcript() {
+        let mut cfg: crate::config::ApiConfig = serde_yaml::from_str(DEFAULT_CONFIGS[0].1).unwrap();
+        cfg.path = PathBuf::new();
+        let mut app = App::new(vec![cfg]);
+        app.playground.messages.push(Message {
+            role: "user".into(),
+            content: "keep me".into(),
+            model: None,
+            attachments: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            duration_ms: None,
+            tokens: None,
+            timestamp: None,
+            finish_reason: None,
+        });
+        app.save_clear_checkpoint();
+        app.playground.messages.clear();
+        assert!(app.restore_cleared_chat());
+        assert_eq!(app.playground.messages.len(), 1);
+        assert_eq!(app.playground.messages[0].content, "keep me");
+        assert!(!app.restore_cleared_chat());
+    }
 
     #[test]
     fn manual_model_accepts_custom_ids_and_rejects_empty_input() {

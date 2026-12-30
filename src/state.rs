@@ -1,5 +1,3 @@
-//! Application state types and enums.
-
 use ratatui::style::Style;
 
 /// Which pane owns ↑/↓/←/→ in normal mode. `Tab` cycles these.
@@ -26,7 +24,6 @@ pub enum Overlay {
     Schema,
     /// Edit a specific parameter by name.
     EditParam(String),
-    /// Manage stored credentials.
     Credentials,
     /// Add a new credential (optionally pre-filled with a variable name).
     AddCredential,
@@ -103,3 +100,17 @@ pub const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::ClearChat, "Clear chat", ""),
     (Cmd::Quit, "Quit", "q"),
 ];
+
+/// Command palette entries matching a case-insensitive query on label or
+/// shortcut. An empty query returns every command in declaration order.
+pub fn filtered_commands(query: &str) -> Vec<&'static (Cmd, &'static str, &'static str)> {
+    let needle = query.trim().to_ascii_lowercase();
+    COMMANDS
+        .iter()
+        .filter(|(_, label, shortcut)| {
+            needle.is_empty()
+                || label.to_ascii_lowercase().contains(&needle)
+                || shortcut.to_ascii_lowercase().contains(&needle)
+        })
+        .collect()
+}
