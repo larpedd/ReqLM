@@ -1,6 +1,7 @@
 //! ReqLM is a terminal playground for trying LLM APIs, inspired by Postman.
 //! Modules separate configuration, session state, HTTP/streaming, input, and rendering.
 
+mod api;
 mod app;
 mod config;
 mod credentials;
@@ -11,152 +12,21 @@ mod request;
 mod state;
 mod stream;
 mod theme;
+mod tui;
 mod ui;
 
 use anyhow::{Context, Result};
 use app::App;
 use config::load_configs;
-use crossterm::{
-    event::{
-        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event,
-    },
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
-use input::{handle_key, handle_mouse, paste_into_focused};
-use playground::Message;
-use ratatui::{backend::CrosstermBackend, Terminal};
-use request::RequestOutcome;
-use std::{io, time::Duration};
-use ui::draw;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let (configs, seeded) = load_configs().context("Loading API configs")?;
-
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
     let mut app = App::new(configs);
     if let Some(dir) = seeded {
         app.status = format!("Seeded default API configs to {}", dir.display());
     }
-    let client = reqwest::Client::new();
-
-    loop {
-        app.tick = app.tick.wrapping_add(1);
-
-        // Pick up a finished background request before drawing.
-        if app.pending.as_ref().is_some_and(|h| h.is_finished()) {
-            let handle = app.pending.take().expect("in-flight request");
-            let duration_ms = app
-                .request_started
-                .take()
-                .map(|t| t.elapsed().as_millis() as u64);
-            let outcome = handle.await.unwrap_or_else(|e| RequestOutcome::Failed {
-                message: format!("Request interrupted: {}", e),
-            });
-            match outcome {
-                RequestOutcome::Response { status, json } => {
-                    if status.is_success() {
-                        let (content, tool_calls) = app.parse_response(&json);
-                        let tokens = app.usage_tokens_from(&json);
-                        let finish_reason = app.finish_reason_from(&json);
-                        let timestamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .ok();
-                        app.playground.messages.push(Message {
-                            role: "assistant".into(),
-                            content,
-                            model: app.request_model.take(),
-                            attachments: Vec::new(),
-                            tool_calls,
-                            tool_call_id: None,
-                            tool_name: None,
-                            duration_ms,
-                            tokens,
-                            timestamp,
-                            finish_reason,
-                        });
-                        app.usage_tokens = tokens;
-                        app.error_text = None;
-                        app.message_scroll = u16::MAX;
-                        app.status = "Response received".into();
-                    } else {
-                        app.error_text = Some(format!(
-                            "HTTP {}\n\n{}",
-                            status,
-                            serde_json::to_string_pretty(&json).unwrap_or_default()
-                        ));
-                        app.message_scroll = u16::MAX;
-                        app.status = format!("Error: {}", status);
-                    }
-                }
-                RequestOutcome::Failed { message } => {
-                    app.error_text = Some(message.clone());
-                    app.message_scroll = u16::MAX;
-                    app.status = message;
-                }
-            }
-        }
-
-        // Drain streamed tokens/events; a closed channel finalizes the turn.
-        let mut stream_events = Vec::new();
-        let mut stream_done = false;
-        if let Some(rx) = app.stream_rx.as_mut() {
-            loop {
-                match rx.try_recv() {
-                    Ok(ev) => stream_events.push(ev),
-                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                        stream_done = true;
-                        break;
-                    }
-                }
-            }
-        }
-        for ev in stream_events {
-            app.apply_stream_event(ev);
-        }
-        if stream_done {
-            app.finish_stream();
-        }
-
-        terminal.draw(|f| draw(f, &mut app))?;
-
-        if event::poll(Duration::from_millis(50))? {
-            match event::read()? {
-                Event::Key(key) => {
-                    if handle_key(&mut app, &client, key) {
-                        break;
-                    }
-                }
-                Event::Mouse(mouse) => {
-                    if handle_mouse(&mut app, &client, mouse) {
-                        break;
-                    }
-                }
-                Event::Paste(text) => {
-                    paste_into_focused(&mut app, &text);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture,
-        DisableBracketedPaste
-    )?;
-    Ok(())
+    tui::run(&mut app).await
 }
 
 #[cfg(test)]

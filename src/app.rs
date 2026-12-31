@@ -933,7 +933,8 @@ impl<'a> App<'a> {
         for (i, msg) in self.playground.messages.iter().enumerate() {
             let hint = self.focus == crate::state::Focus::Transcript
                 && self.selected_message == Some(i);
-            let h = crate::ui::transcript::message_box_height_pub(msg, content_width, hint);
+            let can_reorder = i > 0 || i + 1 < self.playground.messages.len();
+            let h = crate::ui::transcript::message_box_height_pub(msg, content_width, hint, can_reorder);
             if i == idx {
                 let view_top = if self.message_scroll == u16::MAX {
                     self.layout.transcript_max_scroll

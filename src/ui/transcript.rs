@@ -81,7 +81,7 @@ pub fn wrapped_line_count(text: &str, width: u16) -> usize {
         .sum()
 }
 
-fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: bool) -> u16 {
+fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: bool, can_reorder: bool) -> u16 {
     let mut height = 1u16;
     let content_lines = wrapped_line_count(&msg.content, inner_width.saturating_sub(2));
     height += content_lines as u16;
@@ -93,7 +93,8 @@ fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: 
         }
     }
     height += msg.tool_calls.len() as u16;
-    if hint {
+    // Selected messages with reorder controls show the hint on a header row.
+    if hint && can_reorder {
         height += 1;
     }
     // Top and bottom content margins.
@@ -106,8 +107,9 @@ pub fn message_box_height_pub(
     msg: &crate::playground::Message,
     content_width: u16,
     hint: bool,
+    can_reorder: bool,
 ) -> u16 {
-    message_box_height(msg, content_width, hint)
+    message_box_height(msg, content_width, hint, can_reorder)
 }
 
 pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
@@ -151,7 +153,8 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
         let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
-        total_height += message_box_height(msg, content_width, hint);
+        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
+        total_height += message_box_height(msg, content_width, hint, can_reorder);
         total_height += 1; // spacing between messages
     }
 
@@ -184,7 +187,8 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
         let hint = focused_transcript && app.selected_message == Some(idx);
-        let box_height = message_box_height(msg, content_width, hint);
+        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
+        let box_height = message_box_height(msg, content_width, hint, can_reorder);
 
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
@@ -308,6 +312,19 @@ fn draw_message_box(
         header_spans.push(Span::styled(fmt_timestamp(ts), meta_style));
     }
 
+    let can_move_up = idx > 0;
+    let can_move_down = idx + 1 < app.playground.messages.len();
+
+    // Keyboard hints only for the selected message, so the controls are
+    // discoverable without cluttering every box.
+    if selected && (can_move_up || can_move_down) {
+        header_spans.push(Span::styled(" · ", meta_style));
+        header_spans.push(Span::styled(
+            "Shift+←/→ reorder · d delete · u undo",
+            meta_style,
+        ));
+    }
+
     if !is_user {
         if let Some(ms) = msg.duration_ms {
             header_spans.push(Span::styled(
@@ -350,9 +367,6 @@ fn draw_message_box(
         .saturating_sub(header_text_width as u16 + controls_width) as usize;
 
     header_spans.push(Span::raw(" ".repeat(padding)));
-
-    let can_move_up = idx > 0;
-    let can_move_down = idx + 1 < app.playground.messages.len();
 
     // Column of "▲": fixed to the right edge so the glyphs never slide.
     // Controls are rendered in the last `controls_width` columns.
@@ -404,28 +418,8 @@ fn draw_message_box(
     };
     f.render_widget(header, header_area);
 
-    // Keyboard hints only for the selected message, so the controls are
-    // discoverable without cluttering every box.
     let mut content_y = content_area.y + 1;
-    let mut remaining_height = content_area.height.saturating_sub(1);
-    if selected && (can_move_up || can_move_down) {
-        let hint = Paragraph::new(Line::from(Span::styled(
-            "Shift+←/→ reorder · d delete · u undo",
-            meta_style,
-        )));
-        f.render_widget(
-            hint,
-            Rect {
-                x: content_area.x,
-                y: content_y,
-                width: content_area.width,
-                height: 1,
-            },
-        );
-        content_y += 1;
-        remaining_height = remaining_height.saturating_sub(1);
-    }
-
+    let remaining_height = content_area.height.saturating_sub(1);
     if remaining_height == 0 {
         return;
     }
@@ -639,7 +633,8 @@ pub fn message_at_position(app: &App, area: Rect, x: u16, y: u16) -> Option<(usi
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
         let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
-        let box_height = message_box_height(msg, content_width, hint);
+        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
+        let box_height = message_box_height(msg, content_width, hint, can_reorder);
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
 
