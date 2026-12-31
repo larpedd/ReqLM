@@ -81,7 +81,7 @@ pub fn wrapped_line_count(text: &str, width: u16) -> usize {
         .sum()
 }
 
-fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: bool, can_reorder: bool) -> u16 {
+fn message_box_height(msg: &crate::playground::Message, inner_width: u16) -> u16 {
     let mut height = 1u16;
     let content_lines = wrapped_line_count(&msg.content, inner_width.saturating_sub(2));
     height += content_lines as u16;
@@ -93,23 +93,14 @@ fn message_box_height(msg: &crate::playground::Message, inner_width: u16, hint: 
         }
     }
     height += msg.tool_calls.len() as u16;
-    // Selected messages with reorder controls show the hint on a header row.
-    if hint && can_reorder {
-        height += 1;
-    }
     // Top and bottom content margins.
     height += 2;
     height.max(3)
 }
 
 /// Message box height for callers outside the renderer (selection scrolling).
-pub fn message_box_height_pub(
-    msg: &crate::playground::Message,
-    content_width: u16,
-    hint: bool,
-    can_reorder: bool,
-) -> u16 {
-    message_box_height(msg, content_width, hint, can_reorder)
+pub fn message_box_height_pub(msg: &crate::playground::Message, content_width: u16) -> u16 {
+    message_box_height(msg, content_width)
 }
 
 pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
@@ -151,10 +142,8 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
     let box_width = inner.width;
     let content_width = box_width.saturating_sub(2); // Horizontal padding; no borders.
 
-    for (idx, msg) in app.playground.messages.iter().enumerate() {
-        let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
-        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
-        total_height += message_box_height(msg, content_width, hint, can_reorder);
+    for msg in app.playground.messages.iter() {
+        total_height += message_box_height(msg, content_width);
         total_height += 1; // spacing between messages
     }
 
@@ -186,9 +175,7 @@ pub fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) {
     let focused_transcript = app.focus == Focus::Transcript;
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
-        let hint = focused_transcript && app.selected_message == Some(idx);
-        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
-        let box_height = message_box_height(msg, content_width, hint, can_reorder);
+        let box_height = message_box_height(msg, content_width);
 
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
@@ -632,9 +619,7 @@ pub fn message_at_position(app: &App, area: Rect, x: u16, y: u16) -> Option<(usi
     let scroll = app.layout.transcript_scroll as i32;
 
     for (idx, msg) in app.playground.messages.iter().enumerate() {
-        let hint = app.focus == Focus::Transcript && app.selected_message == Some(idx);
-        let can_reorder = idx > 0 || idx + 1 < app.playground.messages.len();
-        let box_height = message_box_height(msg, content_width, hint, can_reorder);
+        let box_height = message_box_height(msg, content_width);
         let box_top = y_offset - scroll;
         let box_bottom = box_top + box_height as i32;
 
